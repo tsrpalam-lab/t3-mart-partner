@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -27,6 +28,12 @@ object MartGeo {
         val c = 2 * atan2(sqrt(a), sqrt(1 - a))
         return r * c
     }
+
+    fun calculateDeliveryFee(distanceKm: Double, ratePerKm: Int): Int {
+        val safeRate = if (ratePerKm > 0) ratePerKm else 20
+        val billedKm = ceil(distanceKm.coerceAtLeast(0.01)).toInt().coerceAtLeast(1)
+        return billedKm * safeRate
+    }
 }
 
 data class PartnerSession(
@@ -44,7 +51,9 @@ data class AdminConfig(
 data class ShopSettings(
     val shopName: String = "T3 Entreprises Mart",
     val upiId: String = "t3entreprises@upi",
-    val deliveryFee: Int = 50,
+    val deliveryFee: Int = 20,
+    val feePerKm: Int = 20,
+    val storeLocationLabel: String = "T3 Entreprises Mart, Palin H.Q.",
     val centerLat: Double = MartGeo.PALIN_HQ_LAT,
     val centerLng: Double = MartGeo.PALIN_HQ_LNG,
     val deliveryRadiusKm: Double = 10.0
@@ -83,7 +92,7 @@ data class PartnerOrder(
     val lng: Double = MartGeo.PALIN_HQ_LNG,
     val items: List<String> = emptyList(),
     val itemTotal: Int = 0,
-    val deliveryFee: Int = 50,
+    val deliveryFee: Int = 20,
     val grandTotal: Int = 0,
     val codEligible: Boolean = true,
     val paymentMethod: String = "COD",
@@ -179,10 +188,14 @@ class PartnerStore(context: Context) {
         db.collection("settings").document("shop")
             .addSnapshotListener { snap, _ ->
                 if (snap != null && snap.exists()) {
+                    val perKm = (snap.getLong("feePerKm") ?: 20L).toInt().coerceAtLeast(1)
                     settings = ShopSettings(
                         shopName = snap.getString("shopName").orEmpty().ifBlank { "T3 Entreprises Mart" },
                         upiId = snap.getString("upiId").orEmpty().ifBlank { "t3entreprises@upi" },
-                        deliveryFee = (snap.getLong("deliveryFee") ?: 50L).toInt(),
+                        deliveryFee = perKm,
+                        feePerKm = perKm,
+                        storeLocationLabel = snap.getString("storeLocationLabel").orEmpty()
+                            .ifBlank { "T3 Entreprises Mart, Palin H.Q." },
                         centerLat = snap.getDouble("centerLat") ?: MartGeo.PALIN_HQ_LAT,
                         centerLng = snap.getDouble("centerLng") ?: MartGeo.PALIN_HQ_LNG,
                         deliveryRadiusKm = snap.getDouble("deliveryRadiusKm") ?: 10.0
@@ -265,7 +278,7 @@ class PartnerStore(context: Context) {
                         lng = doc.getDouble("lng") ?: MartGeo.PALIN_HQ_LNG,
                         items = formattedItems,
                         itemTotal = (doc.getLong("itemTotal") ?: 0L).toInt(),
-                        deliveryFee = (doc.getLong("deliveryFee") ?: 50L).toInt(),
+                        deliveryFee = (doc.getLong("deliveryFee") ?: 20L).toInt(),
                         grandTotal = (doc.getLong("grandTotal") ?: 0L).toInt(),
                         codEligible = doc.getBoolean("codEligible") ?: true,
                         paymentMethod = doc.getString("paymentMethod").orEmpty().ifBlank { "COD" },
@@ -447,7 +460,9 @@ class PartnerStore(context: Context) {
         val data = hashMapOf<String, Any>(
             "shopName" to newSettings.shopName,
             "upiId" to newSettings.upiId,
-            "deliveryFee" to newSettings.deliveryFee,
+            "deliveryFee" to newSettings.feePerKm,
+            "feePerKm" to newSettings.feePerKm,
+            "storeLocationLabel" to newSettings.storeLocationLabel,
             "centerLat" to newSettings.centerLat,
             "centerLng" to newSettings.centerLng,
             "deliveryRadiusKm" to newSettings.deliveryRadiusKm
