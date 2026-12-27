@@ -1,6 +1,11 @@
 package com.t3entreprises.partner.ui
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +42,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeliveryDining
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -74,7 +80,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.t3entreprises.partner.data.DeliveryBoy
+import com.t3entreprises.partner.data.MartGeo
 import com.t3entreprises.partner.data.PartnerOrder
 import com.t3entreprises.partner.data.PartnerStore
 import com.t3entreprises.partner.data.ProductGroup
@@ -110,13 +118,39 @@ internal fun formatOrderItemLine(raw: Any?): String {
     return text
 }
 
+@SuppressLint("MissingPermission")
+private fun readCurrentGpsLocation(context: Context): Pair<Double, Double>? {
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+    val providers = listOf(
+        LocationManager.GPS_PROVIDER,
+        LocationManager.NETWORK_PROVIDER,
+        LocationManager.PASSIVE_PROVIDER
+    )
+    var bestLat: Double? = null
+    var bestLng: Double? = null
+    var bestAcc = Float.MAX_VALUE
+    for (p in providers) {
+        val loc = try {
+            lm.getLastKnownLocation(p)
+        } catch (_: Exception) {
+            null
+        }
+        if (loc != null && loc.accuracy < bestAcc) {
+            bestAcc = loc.accuracy
+            bestLat = loc.latitude
+            bestLng = loc.longitude
+        }
+    }
+    return if (bestLat != null && bestLng != null) bestLat to bestLng else null
+}
+
 // ============================================================
 // TAB 1: LIVE ORDERS
 // ============================================================
 @Composable
 fun AdminOrdersTab(store: PartnerStore) {
     val context = LocalContext.current
-    var filterTab by remember { mutableIntStateOf(0) } // 0 = Active, 1 = Completed
+    var filterTab by remember { mutableIntStateOf(0) } // 0 = Active, 1 = Past
     var assignTarget by remember { mutableStateOf(null as PartnerOrder?) }
     var cancelTarget by remember { mutableStateOf(null as PartnerOrder?) }
     var cancelReason by remember { mutableStateOf("") }
@@ -172,8 +206,15 @@ fun AdminOrdersTab(store: PartnerStore) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(filtered, key = { it.id }) { order ->
+                    val distKm = MartGeo.distanceKm(
+                        store.settings.centerLat,
+                        store.settings.centerLng,
+                        order.lat,
+                        order.lng
+                    )
                     AdminOrderCard(
                         order = order,
+                        distanceKm = distKm,
                         onCall = {
                             val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${order.customerPhone}"))
                             context.startActivity(intent)
@@ -302,6 +343,7 @@ fun AdminOrdersTab(store: PartnerStore) {
 @Composable
 private fun AdminOrderCard(
     order: PartnerOrder,
+    distanceKm: Double,
     onCall: () -> Unit,
     onMap: () -> Unit,
     onConfirmUpi: () -> Unit,
@@ -346,7 +388,7 @@ private fun AdminOrderCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(order.customerName, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = PartnerColors.TextDark)
                     Text(order.customerPhone, fontSize = 13.sp, color = PartnerColors.TextMuted)
-                    Text(order.addressLabel, fontSize = 12.sp, color = PartnerColors.TextSubtle)
+                    Text("${order.addressLabel} (${"%.1f".format(distanceKm)} km)", fontSize = 12.sp, color = PartnerColors.TextSubtle)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     IconButton(onClick = onCall) {
@@ -1338,7 +1380,7 @@ fun AdminDeliveryBoysTab(store: PartnerStore) {
 }
 
 // ============================================================
-// TAB 4: REACH & FEES (SHOP SETTINGS)
+// TAB 4: REACH & DISTANCE FEES (SHOP SETTINGS)
 // ============================================================
 @Composable
 fun AdminSettingsTab(store: PartnerStore) {
@@ -1347,8 +1389,30 @@ fun AdminSettingsTab(store: PartnerStore) {
 
     var shopName by remember(current.shopName) { mutableStateOf(current.shopName) }
     var upiId by remember(current.upiId) { mutableStateOf(current.upiId) }
-    var feeText by remember(current.deliveryFee) { mutableStateOf(current.deliveryFee.toString()) }
+    var ratePerKmText by remember(current.feePerKm) { mutableStateOf(current.feePerKm.toString()) }
+    var locationLabel by remember(current.storeLocationLabel) { mutableStateOf(current.storeLocationLabel) }
+    var latText by remember(current.centerLat) { mutableStateOf("%.5f".format(current.centerLat)) }
+    var lngText by remember(current.centerLng) { mutableStateOf("%.5f".format(current.centerLng)) }
     var radiusKm by remember(current.deliveryRadiusKm) { mutableStateOf(current.deliveryRadiusKm.toFloat().coerceIn(2f, 25f)) }
+
+    val locPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val coords = readCurrentGpsLocation(context)
+            if (coords != null) {
+                latText = "%.5f".format(coords.first)
+                lngText = "%.5f".format(coords.second)
+                Toast.makeText(context, "Store GPS updated! Tap Save below.", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Turn on GPS and try again", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "Location permission needed for GPS pin", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val liveRate = ratePerKmText.toIntOrNull()?.coerceAtLeast(1) ?: 20
 
     Column(
         modifier = Modifier
@@ -1364,9 +1428,9 @@ fun AdminSettingsTab(store: PartnerStore) {
             border = BorderStroke(1.dp, PartnerColors.Border)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Shop Reach & Fees", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = PartnerColors.TextDark)
+                Text("Shop Reach & Per-KM Delivery", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = PartnerColors.TextDark)
                 Text(
-                    "Changes sync live to all Customer phones right away.",
+                    "Distance is calculated from your store pin to each customer. Changes sync live.",
                     fontSize = 12.sp,
                     color = PartnerColors.TextMuted
                 )
@@ -1388,20 +1452,112 @@ fun AdminSettingsTab(store: PartnerStore) {
                 )
 
                 OutlinedTextField(
-                    value = feeText,
-                    onValueChange = { feeText = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Flat Delivery Fee (₹) — No GST") },
+                    value = ratePerKmText,
+                    onValueChange = { ratePerKmText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Delivery Charge per km (₹) — No GST") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(PartnerColors.OceanLight)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = "Auto Fee Preview:  ≤1 km: ₹$liveRate  •  2 km: ₹${liveRate * 2}  •  3 km: ₹${liveRate * 3}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PartnerColors.OceanDeep
+                    )
+                }
+
+                HorizontalDivider(color = PartnerColors.Border)
+
+                Text("Store Starting Point (T3 Entreprises)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = PartnerColors.TextDark)
+
+                OutlinedTextField(
+                    value = locationLabel,
+                    onValueChange = { locationLabel = it },
+                    label = { Text("Store Location Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = latText,
+                        onValueChange = { latText = it },
+                        label = { Text("Latitude") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = lngText,
+                        onValueChange = { lngText = it },
+                        label = { Text("Longitude") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.ACCESS_FINE_LOCATION
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                val coords = readCurrentGpsLocation(context)
+                                if (coords != null) {
+                                    latText = "%.5f".format(coords.first)
+                                    lngText = "%.5f".format(coords.second)
+                                    Toast.makeText(context, "Store GPS updated! Tap Save below.", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Turn on GPS and try again", Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                locPermLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                            }
+                        },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, PartnerColors.OceanDeep),
+                        modifier = Modifier.weight(1.3f)
+                    ) {
+                        Icon(Icons.Default.MyLocation, contentDescription = null, tint = PartnerColors.OceanDeep, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Use My GPS", color = PartnerColors.OceanDeep, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val lat = latText.toDoubleOrNull() ?: current.centerLat
+                            val lng = lngText.toDoubleOrNull() ?: current.centerLng
+                            val uri = Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(shopName)})")
+                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, PartnerColors.Border),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.LocationOn, contentDescription = null, tint = PartnerColors.TextDark, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Check Pin", color = PartnerColors.TextDark, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    }
+                }
 
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Delivery Radius", fontWeight = FontWeight.SemiBold, color = PartnerColors.TextDark)
+                        Text("Max Delivery Radius", fontWeight = FontWeight.SemiBold, color = PartnerColors.TextDark)
                         Text("${radiusKm.roundToInt()} km", fontWeight = FontWeight.Bold, color = PartnerColors.OceanDeep)
                     }
                     Slider(
@@ -1415,23 +1571,24 @@ fun AdminSettingsTab(store: PartnerStore) {
                             inactiveTrackColor = PartnerColors.SkyBottom
                         )
                     )
-                    Text(
-                        "Store Pin: Palin H.Q. (${"%.4f".format(current.centerLat)}, ${"%.4f".format(current.centerLng)})",
-                        fontSize = 12.sp,
-                        color = PartnerColors.TextSubtle
-                    )
                 }
 
                 Button(
                     onClick = {
+                        val lat = latText.toDoubleOrNull() ?: current.centerLat
+                        val lng = lngText.toDoubleOrNull() ?: current.centerLng
                         val updated = current.copy(
                             shopName = shopName.trim().ifBlank { "T3 Entreprises Mart" },
                             upiId = upiId.trim().ifBlank { "t3entreprises@upi" },
-                            deliveryFee = feeText.toIntOrNull() ?: 50,
+                            deliveryFee = liveRate,
+                            feePerKm = liveRate,
+                            storeLocationLabel = locationLabel.trim().ifBlank { "T3 Entreprises Mart, Palin H.Q." },
+                            centerLat = lat,
+                            centerLng = lng,
                             deliveryRadiusKm = radiusKm.roundToInt().toDouble()
                         )
                         store.updateSettings(updated)
-                        Toast.makeText(context, "Shop settings saved", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Shop reach & ₹$liveRate/km fee saved!", Toast.LENGTH_SHORT).show()
                     },
                     modifier = Modifier
                         .fillMaxWidth()
