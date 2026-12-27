@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "214838208810",
+    "project_id": "t3-entreprises-mart",
+    "storage_bucket": "t3-entreprises-mart.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:214838208810:android:4f1e3cca75d591236c5653",
+        "android_client_info": {
+          "package_name": "com.t3entreprises.mart"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD-YaZAYytd7HVi3a0oDIa2aoV-LOlwO5I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
