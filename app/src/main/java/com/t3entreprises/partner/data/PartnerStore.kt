@@ -5,115 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
-import java.util.UUID
+import com.google.firebase.firestore.SetOptions
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
-
-enum class PartnerRole { ADMIN, DELIVERY }
-enum class MartSection { REGULAR, WHOLESALE }
-enum class OrderStatus { PENDING_APPROVAL, APPROVED, CONFIRMED, UPI_SUBMITTED, PAID_UPI, DELIVERED, DECLINED }
-
-data class PartnerSession(
-    val role: PartnerRole,
-    val name: String,
-    val phone: String
-)
-
-data class AdminConfig(
-    val name: String,
-    val phone: String,
-    val pin: String
-)
-
-data class DeliveryBoy(
-    val id: String,
-    val name: String,
-    val phone: String,
-    val pin: String,
-    val active: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis()
-)
-
-data class ProductVariant(
-    val id: String,
-    val flavorName: String,
-    val packSize: String,
-    val price: Int,
-    val stock: Int,
-    val codAllowed: Boolean,
-    val photoPath: String = "",
-    val photoPaths: List<String> = emptyList(),
-    val accentHex: Long = 0xFF0B4F71,
-    val barcode: String = ""
-) {
-    fun allPhotos(): List<String> {
-        val list = photoPaths.filter { it.isNotBlank() }
-        if (list.isNotEmpty()) return list
-        return if (photoPath.isNotBlank()) listOf(photoPath) else emptyList()
-    }
-
-    fun primaryPhoto(): String = allPhotos().firstOrNull() ?: ""
-}
-
-data class ProductGroup(
-    val id: String,
-    val name: String,
-    val brand: String,
-    val section: MartSection,
-    val category: String,
-    val description: String,
-    val variants: List<ProductVariant>,
-    val isLiveOnStore: Boolean = true
-)
-
-data class OrderItem(
-    val productId: String,
-    val productName: String,
-    val variantId: String,
-    val flavorName: String,
-    val packSize: String,
-    val unitPrice: Int,
-    val codAllowed: Boolean,
-    val quantity: Int,
-    val photoPath: String = "",
-    val brand: String = "",
-    val accentHex: Long = 0xFF0B4F71
-)
-
-data class PartnerOrder(
-    val id: String,
-    val customerName: String,
-    val customerPhone: String,
-    val addressLabel: String,
-    val lat: Double,
-    val lng: Double,
-    val items: List<OrderItem>,
-    val itemTotal: Int,
-    val deliveryFee: Int,
-    val grandTotal: Int,
-    val codEligible: Boolean,
-    val paymentMethod: String,
-    val status: OrderStatus,
-    val declineReason: String = "",
-    val utrRef: String = "",
-    val createdAt: Long = System.currentTimeMillis(),
-    val deliveryCode: String = "",
-    val assignedDeliveryPhone: String = "",
-    val assignedDeliveryName: String = ""
-)
-
-data class ShopSettings(
-    val shopName: String = "T3 Entreprises Mart",
-    val upiId: String = "t3entreprises@upi",
-    val deliveryFee: Int = 50,
-    val centerLat: Double = 27.70389,
-    val centerLng: Double = 93.69101,
-    val deliveryRadiusKm: Double = 5.0
-)
 
 object MartGeo {
     const val PALIN_HQ_LAT = 27.70389
@@ -125,392 +21,437 @@ object MartGeo {
         val r = 6371.0
         val dLat = Math.toRadians(lat2 - lat1)
         val dLng = Math.toRadians(lng2 - lng1)
-        val a = sin(dLat / 2).pow(2) +
-            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLng / 2).pow(2)
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+            sin(dLng / 2) * sin(dLng / 2)
         val c = 2 * atan2(sqrt(a), sqrt(1 - a))
         return r * c
     }
 }
 
+data class PartnerSession(
+    val role: String, // "ADMIN" or "DELIVERY"
+    val name: String,
+    val phone: String
+)
+
+data class AdminConfig(
+    val name: String = "Owner",
+    val phone: String = "",
+    val pin: String = ""
+)
+
+data class ShopSettings(
+    val shopName: String = "T3 Entreprises Mart",
+    val upiId: String = "t3entreprises@upi",
+    val deliveryFee: Int = 50,
+    val centerLat: Double = MartGeo.PALIN_HQ_LAT,
+    val centerLng: Double = MartGeo.PALIN_HQ_LNG,
+    val deliveryRadiusKm: Double = 10.0
+)
+
+data class ProductVariant(
+    val id: String = "",
+    val flavorName: String = "",
+    val packSize: String = "",
+    val price: Int = 0,
+    val stock: Int = 0,
+    val codAllowed: Boolean = true,
+    val photoPath: String = "",
+    val photoPaths: List<String> = emptyList(),
+    val accentHex: String = "#0B4F71",
+    val barcode: String = ""
+)
+
+data class ProductGroup(
+    val id: String = "",
+    val name: String = "",
+    val brand: String = "",
+    val section: String = "REGULAR", // "REGULAR" or "WHOLESALE"
+    val category: String = "Staples & Rice",
+    val description: String = "",
+    val isLiveOnStore: Boolean = true,
+    val variants: List<ProductVariant> = emptyList()
+)
+
+data class PartnerOrder(
+    val id: String = "",
+    val customerName: String = "",
+    val customerPhone: String = "",
+    val addressLabel: String = "",
+    val lat: Double = MartGeo.PALIN_HQ_LAT,
+    val lng: Double = MartGeo.PALIN_HQ_LNG,
+    val items: List<String> = emptyList(),
+    val itemTotal: Int = 0,
+    val deliveryFee: Int = 50,
+    val grandTotal: Int = 0,
+    val codEligible: Boolean = true,
+    val paymentMethod: String = "COD",
+    val status: String = "PENDING_APPROVAL",
+    val declineReason: String = "",
+    val utrRef: String = "",
+    val createdAt: Long = 0L,
+    val deliveryCode: String = "",
+    val assignedDeliveryPhone: String = "",
+    val assignedDeliveryName: String = ""
+)
+
+data class DeliveryBoy(
+    val id: String = "",
+    val name: String = "",
+    val phone: String = "",
+    val pin: String = "",
+    val active: Boolean = true,
+    val createdAt: Long = 0L
+)
+
 class PartnerStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("t3_partner_session_v1", Context.MODE_PRIVATE)
-    private val db: FirebaseFirestore get() = FirebaseFirestore.getInstance()
+    private val prefs = context.getSharedPreferences("t3_partner_session", Context.MODE_PRIVATE)
+    private val db = FirebaseFirestore.getInstance()
 
-    var session by mutableStateOf<PartnerSession?>(null)
+    var session by mutableStateOf(null as PartnerSession?)
         private set
-
-    var adminConfig by mutableStateOf<AdminConfig?>(null)
+    var adminConfig by mutableStateOf(null as AdminConfig?)
         private set
-
     var adminLoaded by mutableStateOf(false)
         private set
-
     var settings by mutableStateOf(ShopSettings())
         private set
-
     var products by mutableStateOf(emptyList<ProductGroup>())
         private set
-
     var orders by mutableStateOf(emptyList<PartnerOrder>())
         private set
-
     var deliveryBoys by mutableStateOf(emptyList<DeliveryBoy>())
         private set
 
-    private var adminListener: ListenerRegistration? = null
-    private var settingsListener: ListenerRegistration? = null
-    private var productsListener: ListenerRegistration? = null
-    private var ordersListener: ListenerRegistration? = null
-    private var boysListener: ListenerRegistration? = null
-
     init {
         restoreSession()
-        startListeners()
+        listenAdminConfig()
+        listenSettings()
+        listenProducts()
+        listenOrders()
+        listenDeliveryBoys()
     }
 
     private fun restoreSession() {
-        val roleStr = prefs.getString("role", "") ?: ""
+        val role = prefs.getString("role", null) ?: return
         val name = prefs.getString("name", "") ?: ""
         val phone = prefs.getString("phone", "") ?: ""
-        if (roleStr.isNotBlank() && phone.isNotBlank()) {
-            val role = runCatching { PartnerRole.valueOf(roleStr) }.getOrNull()
-            if (role != null) {
-                session = PartnerSession(role, name, phone)
-            }
+        if (phone.isNotBlank()) {
+            session = PartnerSession(role = role, name = name, phone = phone)
         }
     }
 
-    private fun saveSession(s: PartnerSession?) {
-        prefs.edit().apply {
-            if (s == null) {
-                clear()
-            } else {
-                putString("role", s.role.name)
-                putString("name", s.name)
-                putString("phone", s.phone)
-            }
-            apply()
-        }
+    private fun saveSession(s: PartnerSession) {
+        session = s
+        prefs.edit()
+            .putString("role", s.role)
+            .putString("name", s.name)
+            .putString("phone", s.phone)
+            .apply()
     }
 
-    private fun startListeners() {
-        adminListener?.remove()
-        adminListener = db.collection("partner_config").document("admin")
-            .addSnapshotListener { doc, _ ->
-                adminLoaded = true
-                if (doc != null && doc.exists()) {
-                    val d = doc.data
-                    if (d != null) {
-                        adminConfig = AdminConfig(
-                            name = d["name"] as? String ?: "Admin",
-                            phone = d["phone"] as? String ?: "",
-                            pin = d["pin"] as? String ?: ""
-                        )
+    fun logout() {
+        session = null
+        prefs.edit().clear().apply()
+    }
+
+    private fun listenAdminConfig() {
+        db.collection("partner_config").document("admin")
+            .addSnapshotListener { snap, _ ->
+                if (snap != null && snap.exists()) {
+                    val phone = snap.getString("phone").orEmpty()
+                    val pin = snap.getString("pin").orEmpty()
+                    val name = snap.getString("name").orEmpty().ifBlank { "Admin" }
+                    adminConfig = if (phone.isNotBlank() && pin.isNotBlank()) {
+                        AdminConfig(name = name, phone = phone, pin = pin)
+                    } else {
+                        null
                     }
                 } else {
                     adminConfig = null
                 }
+                adminLoaded = true
             }
+    }
 
-        settingsListener?.remove()
-        settingsListener = db.collection("settings").document("shop")
-            .addSnapshotListener { doc, _ ->
-                val d = doc?.data ?: return@addSnapshotListener
-                settings = ShopSettings(
-                    shopName = d["shopName"] as? String ?: "T3 Entreprises Mart",
-                    upiId = d["upiId"] as? String ?: "t3entreprises@upi",
-                    deliveryFee = (d["deliveryFee"] as? Number)?.toInt() ?: 50,
-                    centerLat = (d["centerLat"] as? Number)?.toDouble() ?: MartGeo.PALIN_HQ_LAT,
-                    centerLng = (d["centerLng"] as? Number)?.toDouble() ?: MartGeo.PALIN_HQ_LNG,
-                    deliveryRadiusKm = (d["deliveryRadiusKm"] as? Number)?.toDouble() ?: 5.0
-                )
-            }
-
-        productsListener?.remove()
-        productsListener = db.collection("products")
+    private fun listenSettings() {
+        db.collection("settings").document("shop")
             .addSnapshotListener { snap, _ ->
-                if (snap == null) return@addSnapshotListener
-                products = snap.documents.mapNotNull { doc ->
-                    val data = doc.data ?: return@mapNotNull null
-                    val id = data["id"] as? String ?: doc.id
-                    val name = data["name"] as? String ?: return@mapNotNull null
-                    val sectionStr = data["section"] as? String ?: "REGULAR"
-                    val section = runCatching { MartSection.valueOf(sectionStr) }.getOrDefault(MartSection.REGULAR)
-                    val rawVariants = data["variants"] as? List<*> ?: emptyList<Any>()
-                    val variants = rawVariants.mapNotNull { entry ->
-                        val vm = entry as? Map<*, *> ?: return@mapNotNull null
-                        val vId = vm["id"] as? String ?: return@mapNotNull null
-                        val photos = (vm["photoPaths"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
-                        val primary = (vm["photoPath"] as? String).orEmpty().ifBlank { photos.firstOrNull().orEmpty() }
-                        ProductVariant(
-                            id = vId,
-                            flavorName = vm["flavorName"] as? String ?: "Standard",
-                            packSize = vm["packSize"] as? String ?: "1 pc",
-                            price = (vm["price"] as? Number)?.toInt() ?: 0,
-                            stock = (vm["stock"] as? Number)?.toInt() ?: 0,
-                            codAllowed = vm["codAllowed"] as? Boolean ?: true,
-                            photoPath = primary,
-                            photoPaths = if (photos.isNotEmpty()) photos else if (primary.isNotBlank()) listOf(primary) else emptyList(),
-                            accentHex = (vm["accentHex"] as? Number)?.toLong() ?: 0xFF0B4F71L,
-                            barcode = vm["barcode"] as? String ?: ""
-                        )
-                    }
-                    ProductGroup(
-                        id = id,
-                        name = name,
-                        brand = data["brand"] as? String ?: "T3 Mart",
-                        section = section,
-                        category = data["category"] as? String ?: "Groceries",
-                        description = data["description"] as? String ?: "",
-                        variants = variants,
-                        isLiveOnStore = data["isLiveOnStore"] as? Boolean ?: true
+                if (snap != null && snap.exists()) {
+                    settings = ShopSettings(
+                        shopName = snap.getString("shopName").orEmpty().ifBlank { "T3 Entreprises Mart" },
+                        upiId = snap.getString("upiId").orEmpty().ifBlank { "t3entreprises@upi" },
+                        deliveryFee = (snap.getLong("deliveryFee") ?: 50L).toInt(),
+                        centerLat = snap.getDouble("centerLat") ?: MartGeo.PALIN_HQ_LAT,
+                        centerLng = snap.getDouble("centerLng") ?: MartGeo.PALIN_HQ_LNG,
+                        deliveryRadiusKm = snap.getDouble("deliveryRadiusKm") ?: 10.0
                     )
                 }
             }
+    }
 
-        ordersListener?.remove()
-        ordersListener = db.collection("orders")
+    private fun listenProducts() {
+        db.collection("products")
             .addSnapshotListener { snap, _ ->
                 if (snap == null) return@addSnapshotListener
-                orders = snap.documents.mapNotNull { doc ->
-                    val data = doc.data ?: return@mapNotNull null
-                    val id = data["id"] as? String ?: doc.id
-                    val statusStr = data["status"] as? String ?: "CONFIRMED"
-                    val status = runCatching { OrderStatus.valueOf(statusStr) }.getOrDefault(OrderStatus.CONFIRMED)
-                    val rawItems = data["items"] as? List<*> ?: emptyList<Any>()
-                    val items = rawItems.mapNotNull { entry ->
-                        val im = entry as? Map<*, *> ?: return@mapNotNull null
-                        OrderItem(
-                            productId = im["productId"] as? String ?: "",
-                            productName = im["productName"] as? String ?: "",
-                            variantId = im["variantId"] as? String ?: "",
-                            flavorName = im["flavorName"] as? String ?: "Standard",
-                            packSize = im["packSize"] as? String ?: "1 pc",
-                            unitPrice = (im["unitPrice"] as? Number)?.toInt() ?: 0,
-                            codAllowed = im["codAllowed"] as? Boolean ?: true,
-                            quantity = (im["quantity"] as? Number)?.toInt() ?: 1,
-                            photoPath = im["photoPath"] as? String ?: "",
-                            brand = im["brand"] as? String ?: "",
-                            accentHex = (im["accentHex"] as? Number)?.toLong() ?: 0xFF0B4F71L
+                val list = snap.documents.mapNotNull { doc ->
+                    val rawVariants = doc.get("variants") as? List<*> ?: emptyList<Any>()
+                    val parsedVariants = rawVariants.mapNotNull { item ->
+                        val m = item as? Map<*, *> ?: return@mapNotNull null
+                        val rawPaths = m["photoPaths"] as? List<*> ?: emptyList<Any>()
+                        val paths = rawPaths.mapNotNull { it?.toString() }.filter { it.isNotBlank() }
+                        val singlePhoto = m["photoPath"]?.toString().orEmpty().ifBlank { paths.firstOrNull().orEmpty() }
+                        ProductVariant(
+                            id = m["id"]?.toString().orEmpty(),
+                            flavorName = m["flavorName"]?.toString().orEmpty(),
+                            packSize = m["packSize"]?.toString().orEmpty(),
+                            price = (m["price"] as? Number)?.toInt() ?: 0,
+                            stock = (m["stock"] as? Number)?.toInt() ?: 0,
+                            codAllowed = m["codAllowed"] as? Boolean ?: true,
+                            photoPath = singlePhoto,
+                            photoPaths = if (paths.isNotEmpty()) paths else if (singlePhoto.isNotBlank()) listOf(singlePhoto) else emptyList(),
+                            accentHex = "#0B4F71",
+                            barcode = m["barcode"]?.toString().orEmpty()
                         )
                     }
-                    PartnerOrder(
-                        id = id,
-                        customerName = data["customerName"] as? String ?: "",
-                        customerPhone = data["customerPhone"] as? String ?: "",
-                        addressLabel = data["addressLabel"] as? String ?: "",
-                        lat = (data["lat"] as? Number)?.toDouble() ?: 0.0,
-                        lng = (data["lng"] as? Number)?.toDouble() ?: 0.0,
-                        items = items,
-                        itemTotal = (data["itemTotal"] as? Number)?.toInt() ?: 0,
-                        deliveryFee = (data["deliveryFee"] as? Number)?.toInt() ?: 50,
-                        grandTotal = (data["grandTotal"] as? Number)?.toInt() ?: 0,
-                        codEligible = data["codEligible"] as? Boolean ?: true,
-                        paymentMethod = data["paymentMethod"] as? String ?: "COD",
-                        status = status,
-                        declineReason = data["declineReason"] as? String ?: "",
-                        utrRef = data["utrRef"] as? String ?: "",
-                        createdAt = (data["createdAt"] as? Number)?.toLong() ?: 0L,
-                        deliveryCode = data["deliveryCode"] as? String ?: "",
-                        assignedDeliveryPhone = data["assignedDeliveryPhone"] as? String ?: "",
-                        assignedDeliveryName = data["assignedDeliveryName"] as? String ?: ""
+                    ProductGroup(
+                        id = doc.getString("id").orEmpty().ifBlank { doc.id },
+                        name = doc.getString("name").orEmpty(),
+                        brand = doc.getString("brand").orEmpty(),
+                        section = doc.getString("section").orEmpty().ifBlank { "REGULAR" },
+                        category = doc.getString("category").orEmpty().ifBlank { "Staples & Rice" },
+                        description = doc.getString("description").orEmpty(),
+                        isLiveOnStore = doc.getBoolean("isLiveOnStore") ?: true,
+                        variants = parsedVariants
                     )
-                }.sortedByDescending { it.createdAt }
+                }.sortedBy { it.name.lowercase() }
+                products = list
             }
+    }
 
-        boysListener?.remove()
-        boysListener = db.collection("delivery_boys")
+    private fun listenOrders() {
+        db.collection("orders")
             .addSnapshotListener { snap, _ ->
                 if (snap == null) return@addSnapshotListener
-                deliveryBoys = snap.documents.mapNotNull { doc ->
-                    val d = doc.data ?: return@mapNotNull null
+                val list = snap.documents.map { doc ->
+                    val rawItems = doc.get("items") as? List<*> ?: emptyList<Any>()
+                    val formattedItems = rawItems.mapNotNull { entry ->
+                        when (entry) {
+                            is String -> entry
+                            is Map<*, *> -> {
+                                val qty = (entry["qty"] as? Number)?.toInt()
+                                    ?: (entry["quantity"] as? Number)?.toInt() ?: 1
+                                val name = entry["productName"]?.toString()
+                                    ?: entry["name"]?.toString()
+                                    ?: entry["title"]?.toString() ?: "Item"
+                                val pack = entry["packSize"]?.toString()
+                                    ?: entry["variantLabel"]?.toString().orEmpty()
+                                val lineTotal = (entry["lineTotal"] as? Number)?.toInt()
+                                    ?: ((entry["price"] as? Number)?.toInt()?.times(qty))
+                                val packPart = if (pack.isNotBlank()) " ($pack)" else ""
+                                val pricePart = if (lineTotal != null) " - ₹$lineTotal" else ""
+                                "${qty}x $name$packPart$pricePart"
+                            }
+                            else -> entry?.toString()
+                        }
+                    }
+                    PartnerOrder(
+                        id = doc.getString("id").orEmpty().ifBlank { doc.id },
+                        customerName = doc.getString("customerName").orEmpty().ifBlank { "Customer" },
+                        customerPhone = doc.getString("customerPhone").orEmpty(),
+                        addressLabel = doc.getString("addressLabel").orEmpty(),
+                        lat = doc.getDouble("lat") ?: MartGeo.PALIN_HQ_LAT,
+                        lng = doc.getDouble("lng") ?: MartGeo.PALIN_HQ_LNG,
+                        items = formattedItems,
+                        itemTotal = (doc.getLong("itemTotal") ?: 0L).toInt(),
+                        deliveryFee = (doc.getLong("deliveryFee") ?: 50L).toInt(),
+                        grandTotal = (doc.getLong("grandTotal") ?: 0L).toInt(),
+                        codEligible = doc.getBoolean("codEligible") ?: true,
+                        paymentMethod = doc.getString("paymentMethod").orEmpty().ifBlank { "COD" },
+                        status = doc.getString("status").orEmpty().ifBlank { "PENDING_APPROVAL" },
+                        declineReason = doc.getString("declineReason").orEmpty(),
+                        utrRef = doc.getString("utrRef").orEmpty(),
+                        createdAt = doc.getLong("createdAt") ?: 0L,
+                        deliveryCode = doc.getString("deliveryCode").orEmpty(),
+                        assignedDeliveryPhone = doc.getString("assignedDeliveryPhone").orEmpty(),
+                        assignedDeliveryName = doc.getString("assignedDeliveryName").orEmpty()
+                    )
+                }.sortedByDescending { it.createdAt }
+                orders = list
+            }
+    }
+
+    private fun listenDeliveryBoys() {
+        db.collection("delivery_boys")
+            .addSnapshotListener { snap, _ ->
+                if (snap == null) return@addSnapshotListener
+                deliveryBoys = snap.documents.map { doc ->
                     DeliveryBoy(
-                        id = d["id"] as? String ?: doc.id,
-                        name = d["name"] as? String ?: "",
-                        phone = d["phone"] as? String ?: doc.id,
-                        pin = d["pin"] as? String ?: "",
-                        active = d["active"] as? Boolean ?: true,
-                        createdAt = (d["createdAt"] as? Number)?.toLong() ?: 0L
+                        id = doc.getString("id").orEmpty().ifBlank { doc.id },
+                        name = doc.getString("name").orEmpty(),
+                        phone = doc.getString("phone").orEmpty().ifBlank { doc.id },
+                        pin = doc.getString("pin").orEmpty(),
+                        active = doc.getBoolean("active") ?: true,
+                        createdAt = doc.getLong("createdAt") ?: 0L
                     )
                 }.sortedBy { it.name.lowercase() }
             }
     }
 
-    // ---- AUTH ----
-
     fun setupOrLoginAdmin(name: String, phone: String, pin: String): String {
         val cleanPhone = phone.filter { it.isDigit() }
-        if (cleanPhone.length != 10 || cleanPhone.first() !in '6'..'9') {
-            return "Enter a valid 10-digit Indian mobile number."
-        }
-        if (pin.length != 4) return "Enter a 4-digit PIN."
+        val cleanPin = pin.filter { it.isDigit() }
+        if (cleanPhone.length != 10) return "Enter a valid 10-digit phone number"
+        if (cleanPin.length != 4) return "Enter a 4-digit PIN"
 
         val existing = adminConfig
-        if (existing == null || existing.phone.isBlank()) {
-            val cleanName = name.trim().ifBlank { "Shop Admin" }
-            val payload = hashMapOf(
+        if (existing == null) {
+            val cleanName = name.trim().ifBlank { "Owner" }
+            val data = hashMapOf<String, Any>(
                 "name" to cleanName,
                 "phone" to cleanPhone,
-                "pin" to pin
+                "pin" to cleanPin
             )
-            db.collection("partner_config").document("admin").set(payload)
-            val s = PartnerSession(PartnerRole.ADMIN, cleanName, cleanPhone)
-            session = s
-            saveSession(s)
-            return ""
-        } else {
-            if (existing.phone == cleanPhone && existing.pin == pin) {
-                val s = PartnerSession(PartnerRole.ADMIN, existing.name, existing.phone)
-                session = s
-                saveSession(s)
-                return ""
-            }
-            return "Wrong Admin phone or PIN."
+            db.collection("partner_config").document("admin").set(data)
+            adminConfig = AdminConfig(name = cleanName, phone = cleanPhone, pin = cleanPin)
+            saveSession(PartnerSession(role = "ADMIN", name = cleanName, phone = cleanPhone))
+            return "Admin account created"
         }
+
+        if (existing.phone == cleanPhone && existing.pin == cleanPin) {
+            saveSession(PartnerSession(role = "ADMIN", name = existing.name, phone = existing.phone))
+            return "OK"
+        }
+        return "Wrong Admin phone or PIN"
     }
 
     fun loginDeliveryBoy(phone: String, pin: String): String {
         val cleanPhone = phone.filter { it.isDigit() }
-        if (cleanPhone.length != 10) return "Enter your 10-digit registered mobile number."
-        if (pin.length != 4) return "Enter your 4-digit PIN."
+        val cleanPin = pin.filter { it.isDigit() }
+        if (cleanPhone.length != 10) return "Enter a valid 10-digit phone number"
+        if (cleanPin.length != 4) return "Enter a 4-digit PIN"
 
-        val boy = deliveryBoys.find { it.phone == cleanPhone }
-            ?: return "No delivery account found for +91 $cleanPhone. Ask Admin to add you."
-        if (!boy.active) return "Your delivery account is currently paused by Admin."
-        if (boy.pin != pin) return "Incorrect 4-digit PIN."
+        val match = deliveryBoys.firstOrNull { it.phone == cleanPhone && it.pin == cleanPin }
+            ?: return "Wrong phone or PIN. Ask Store Admin to check."
+        if (!match.active) return "Your delivery account is paused by Admin."
 
-        val s = PartnerSession(PartnerRole.DELIVERY, boy.name, boy.phone)
-        session = s
-        saveSession(s)
-        return ""
+        saveSession(PartnerSession(role = "DELIVERY", name = match.name, phone = match.phone))
+        return "OK"
     }
-
-    fun logout() {
-        session = null
-        saveSession(null)
-    }
-
-    // ---- PRODUCTS & SHELF VAULT ----
 
     fun saveProduct(group: ProductGroup) {
-        val vMaps = group.variants.map { v ->
-            val photos = v.allPhotos()
-            mapOf(
+        val variantMaps = group.variants.map { v ->
+            hashMapOf<String, Any>(
                 "id" to v.id,
                 "flavorName" to v.flavorName,
                 "packSize" to v.packSize,
                 "price" to v.price,
                 "stock" to v.stock,
                 "codAllowed" to v.codAllowed,
-                "photoPath" to (photos.firstOrNull() ?: ""),
-                "photoPaths" to photos,
-                "accentHex" to v.accentHex,
+                "photoPath" to v.photoPath,
+                "photoPaths" to v.photoPaths,
+                "accentHex" to 0xFF0B4F71L,
                 "barcode" to v.barcode
             )
         }
-        val payload = hashMapOf(
+        val data = hashMapOf<String, Any>(
             "id" to group.id,
             "name" to group.name,
             "brand" to group.brand,
-            "section" to group.section.name,
+            "section" to group.section,
             "category" to group.category,
             "description" to group.description,
             "isLiveOnStore" to group.isLiveOnStore,
-            "variants" to vMaps
+            "variants" to variantMaps
         )
-        db.collection("products").document(group.id).set(payload)
+        db.collection("products").document(group.id).set(data, SetOptions.merge())
     }
 
     fun toggleProductLive(productId: String, isLive: Boolean) {
-        db.collection("products").document(productId).update("isLiveOnStore", isLive)
+        db.collection("products").document(productId)
+            .update("isLiveOnStore", isLive)
     }
 
     fun deleteProduct(productId: String) {
         db.collection("products").document(productId).delete()
     }
 
-    // ---- ORDERS & DELIVERY CODE ----
-
     fun confirmUpiPaid(orderId: String) {
-        db.collection("orders").document(orderId).update("status", OrderStatus.PAID_UPI.name)
+        db.collection("orders").document(orderId)
+            .update("status", "PAID_UPI")
     }
 
     fun assignOrderToDeliveryBoy(orderId: String, boy: DeliveryBoy) {
-        db.collection("orders").document(orderId).update(
-            mapOf(
-                "assignedDeliveryPhone" to boy.phone,
-                "assignedDeliveryName" to boy.name
-            )
+        val updates = hashMapOf<String, Any>(
+            "assignedDeliveryPhone" to boy.phone,
+            "assignedDeliveryName" to boy.name
         )
+        db.collection("orders").document(orderId).set(updates, SetOptions.merge())
     }
 
-    fun cancelOrder(orderId: String, reason: String = "Cancelled by Admin") {
-        db.collection("orders").document(orderId).update(
-            mapOf(
-                "status" to OrderStatus.DECLINED.name,
-                "declineReason" to reason
-            )
+    fun cancelOrder(orderId: String, reason: String) {
+        val updates = hashMapOf<String, Any>(
+            "status" to "DECLINED",
+            "declineReason" to reason
         )
+        db.collection("orders").document(orderId).set(updates, SetOptions.merge())
+    }
+
+    fun markDeliveredByAdmin(orderId: String) {
+        db.collection("orders").document(orderId)
+            .update("status", "DELIVERED")
     }
 
     fun verifyDeliveryCodeAndComplete(order: PartnerOrder, enteredCode: String): String {
         val clean = enteredCode.filter { it.isDigit() }
-        if (clean.length != 4) return "Enter the 4-digit code from the customer."
-        if (order.deliveryCode.isNotBlank() && clean != order.deliveryCode) {
-            return "Wrong code! Ask the customer to check their My Orders screen."
+        if (clean.length != 4) return "Enter the 4-digit code from the customer"
+        if (order.deliveryCode.isNotBlank() && order.deliveryCode != clean) {
+            return "Wrong delivery code. Ask customer to check My Orders."
         }
-        db.collection("orders").document(order.id).update("status", OrderStatus.DELIVERED.name)
-        return ""
+        db.collection("orders").document(order.id)
+            .update("status", "DELIVERED")
+        return "Delivery completed!"
     }
-
-    fun markDeliveredByAdmin(orderId: String) {
-        db.collection("orders").document(orderId).update("status", OrderStatus.DELIVERED.name)
-    }
-
-    // ---- DELIVERY BOYS ----
 
     fun addDeliveryBoy(name: String, phone: String, pin: String): String {
         val cleanName = name.trim()
         val cleanPhone = phone.filter { it.isDigit() }
         val cleanPin = pin.filter { it.isDigit() }
-        if (cleanName.length < 2) return "Enter delivery boy's full name."
-        if (cleanPhone.length != 10 || cleanPhone.first() !in '6'..'9') {
-            return "Enter a valid 10-digit mobile number."
-        }
-        if (cleanPin.length != 4) return "Set a 4-digit login PIN."
+        if (cleanName.isBlank()) return "Enter delivery boy's name"
+        if (cleanPhone.length != 10) return "Enter a valid 10-digit phone number"
+        if (cleanPin.length != 4) return "Enter a 4-digit PIN"
 
-        val boy = DeliveryBoy(
-            id = "DLV-${UUID.randomUUID().toString().take(6).uppercase()}",
-            name = cleanName,
-            phone = cleanPhone,
-            pin = cleanPin,
-            active = true
+        val data = hashMapOf<String, Any>(
+            "id" to cleanPhone,
+            "name" to cleanName,
+            "phone" to cleanPhone,
+            "pin" to cleanPin,
+            "active" to true,
+            "createdAt" to System.currentTimeMillis()
         )
-        val payload = hashMapOf(
-            "id" to boy.id,
-            "name" to boy.name,
-            "phone" to boy.phone,
-            "pin" to boy.pin,
-            "active" to boy.active,
-            "createdAt" to boy.createdAt
-        )
-        db.collection("delivery_boys").document(cleanPhone).set(payload)
-        return ""
+        db.collection("delivery_boys").document(cleanPhone).set(data)
+        return "Delivery boy added"
     }
 
     fun toggleDeliveryBoyActive(phone: String, active: Boolean) {
-        db.collection("delivery_boys").document(phone).update("active", active)
+        db.collection("delivery_boys").document(phone)
+            .update("active", active)
     }
 
     fun removeDeliveryBoy(phone: String) {
         db.collection("delivery_boys").document(phone).delete()
     }
 
-    // ---- SHOP SETTINGS ----
-
     fun updateSettings(newSettings: ShopSettings) {
-        val payload = hashMapOf(
+        val data = hashMapOf<String, Any>(
             "shopName" to newSettings.shopName,
             "upiId" to newSettings.upiId,
             "deliveryFee" to newSettings.deliveryFee,
-            "centerLat" to newSettings
+            "centerLat" to newSettings.centerLat,
+            "centerLng" to newSettings.centerLng,
+            "deliveryRadiusKm" to newSettings.deliveryRadiusKm
+        )
+        db.collection("settings").document("shop").set(data, SetOptions.merge())
+    }
+}
