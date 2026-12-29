@@ -1,15 +1,18 @@
 package com.t3entreprises.partner
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,11 +28,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DeliveryDining
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -45,6 +51,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -53,7 +60,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -62,13 +68,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.t3entreprises.partner.data.PartnerStore
-import com.t3entreprises.partner.ui.AdminDeliveryBoysTab
 import com.t3entreprises.partner.ui.AdminOrdersTab
 import com.t3entreprises.partner.ui.AdminProductsTab
+import com.t3entreprises.partner.ui.AdminRecordsTab
 import com.t3entreprises.partner.ui.AdminSettingsTab
-import com.t3entreprises.partner.ui.DeliveryBoyDashboard
 import com.t3entreprises.partner.ui.PartnerColors
 
 class MainActivity : ComponentActivity() {
@@ -111,22 +117,15 @@ private fun PartnerAppRoot() {
 
     val activeSession = store.session
     if (activeSession == null) {
-        PartnerLoginScreen(store = store)
-    } else if (activeSession.role == "ADMIN") {
-        AdminShell(store = store, adminName = activeSession.name)
+        AdminLoginScreen(store = store)
     } else {
-        DeliveryShell(
-            store = store,
-            deliveryName = activeSession.name,
-            deliveryPhone = activeSession.phone
-        )
+        AdminShell(store = store, adminName = activeSession.name)
     }
 }
 
 @Composable
-private fun PartnerLoginScreen(store: PartnerStore) {
+private fun AdminLoginScreen(store: PartnerStore) {
     val context = LocalContext.current
-    var roleTab by remember { mutableIntStateOf(0) } // 0 = Admin, 1 = Delivery Boy
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
@@ -148,14 +147,14 @@ private fun PartnerLoginScreen(store: PartnerStore) {
         ) {
             Column {
                 Text(
-                    text = "T3 Entreprises Partner",
+                    text = "T3 Entreprises Admin",
                     fontSize = 24.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = PartnerColors.OceanDeep
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Store Admin & Delivery Portal",
+                    text = "Store Owner Command Center",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = PartnerColors.TextDark
@@ -169,24 +168,6 @@ private fun PartnerLoginScreen(store: PartnerStore) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                LoginRolePill(
-                    label = "Store Admin",
-                    selected = roleTab == 0,
-                    onClick = { roleTab = 0 },
-                    modifier = Modifier.weight(1f)
-                )
-                LoginRolePill(
-                    label = "Delivery Boy",
-                    selected = roleTab == 1,
-                    onClick = { roleTab = 1 },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -197,42 +178,28 @@ private fun PartnerLoginScreen(store: PartnerStore) {
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (roleTab == 0) {
-                        Text(
-                            text = if (isFirstAdminSetup) "First-Time Admin Setup" else "Admin Sign In",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = PartnerColors.TextDark
-                        )
-                        Text(
-                            text = if (isFirstAdminSetup) {
-                                "Create your owner phone + 4-digit PIN once to lock this store."
-                            } else {
-                                "Enter your Admin phone number and 4-digit PIN."
-                            },
-                            fontSize = 13.sp,
-                            color = PartnerColors.TextMuted
-                        )
-                        if (isFirstAdminSetup) {
-                            OutlinedTextField(
-                                value = name,
-                                onValueChange = { name = it },
-                                label = { Text("Your Name") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = "Delivery Boy Sign In",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = PartnerColors.TextDark
-                        )
-                        Text(
-                            text = "Use the phone number and 4-digit PIN created by your Store Admin.",
-                            fontSize = 13.sp,
-                            color = PartnerColors.TextMuted
+                    Text(
+                        text = if (isFirstAdminSetup) "First-Time Admin Setup" else "Admin Sign In",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PartnerColors.TextDark
+                    )
+                    Text(
+                        text = if (isFirstAdminSetup) {
+                            "Create your owner phone + 4-digit PIN once to lock this store."
+                        } else {
+                            "Enter your Admin phone number and 4-digit PIN."
+                        },
+                        fontSize = 13.sp,
+                        color = PartnerColors.TextMuted
+                    )
+                    if (isFirstAdminSetup) {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = { Text("Your Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
 
@@ -257,11 +224,7 @@ private fun PartnerLoginScreen(store: PartnerStore) {
 
                     Button(
                         onClick = {
-                            val msg = if (roleTab == 0) {
-                                store.setupOrLoginAdmin(name.ifBlank { "Admin" }, phone, pin)
-                            } else {
-                                store.loginDeliveryBoy(phone, pin)
-                            }
+                            val msg = store.setupOrLoginAdmin(name.ifBlank { "Admin" }, phone, pin)
                             if (msg.isNotBlank() && !msg.equals("OK", ignoreCase = true)) {
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             }
@@ -273,11 +236,7 @@ private fun PartnerLoginScreen(store: PartnerStore) {
                         colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.YellowCta)
                     ) {
                         Text(
-                            text = when {
-                                roleTab == 0 && isFirstAdminSetup -> "Create Admin Account"
-                                roleTab == 0 -> "Sign In as Admin"
-                                else -> "Sign In as Delivery Boy"
-                            },
+                            text = if (isFirstAdminSetup) "Create Admin Account" else "Sign In as Admin",
                             color = PartnerColors.TextDark,
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp
@@ -294,22 +253,81 @@ private fun AdminShell(
     store: PartnerStore,
     adminName: String
 ) {
+    val context = LocalContext.current
     var tabIndex by remember { mutableIntStateOf(0) }
+    val pendingOrders = store.activePendingOrderCount()
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        OrderAlertService.start(context)
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                OrderAlertService.start(context)
+            } else {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else {
+            OrderAlertService.start(context)
+        }
+    }
+
+    LaunchedEffect(tabIndex) {
+        if (tabIndex == 0) {
+            OrderAlertService.clearOrderBadge(context)
+        }
+    }
 
     Scaffold(
         topBar = {
             PartnerTopHeader(
                 title = store.settings.shopName,
                 subtitle = "Admin • $adminName",
-                onLogout = { store.logout() }
+                onTestChime = {
+                    OrderAlertService.playNewOrderChime()
+                    Toast.makeText(context, "Order alert chime active", Toast.LENGTH_SHORT).show()
+                },
+                onLogout = {
+                    OrderAlertService.stop(context)
+                    store.logout()
+                }
             )
         },
         bottomBar = {
             NavigationBar(containerColor = PartnerColors.CardWhite) {
                 NavigationBarItem(
                     selected = tabIndex == 0,
-                    onClick = { tabIndex = 0 },
-                    icon = { Icon(Icons.Default.ReceiptLong, contentDescription = "Orders") },
+                    onClick = {
+                        tabIndex = 0
+                        OrderAlertService.clearOrderBadge(context)
+                    },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (pendingOrders > 0) {
+                                    Badge(
+                                        containerColor = Color(0xFFDC2626),
+                                        contentColor = Color.White
+                                    ) {
+                                        Text(
+                                            text = if (pendingOrders > 99) "99+" else "$pendingOrders",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.ReceiptLong, contentDescription = "Orders")
+                        }
+                    },
                     label = { Text("Orders", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = PartnerColors.OceanDeep,
@@ -331,8 +349,8 @@ private fun AdminShell(
                 NavigationBarItem(
                     selected = tabIndex == 2,
                     onClick = { tabIndex = 2 },
-                    icon = { Icon(Icons.Default.DeliveryDining, contentDescription = "Delivery") },
-                    label = { Text("Delivery", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    icon = { Icon(Icons.Default.BarChart, contentDescription = "Records") },
+                    label = { Text("Records", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = PartnerColors.OceanDeep,
                         selectedTextColor = PartnerColors.OceanDeep,
@@ -361,38 +379,9 @@ private fun AdminShell(
             when (tabIndex) {
                 0 -> AdminOrdersTab(store)
                 1 -> AdminProductsTab(store)
-                2 -> AdminDeliveryBoysTab(store)
+                2 -> AdminRecordsTab(store)
                 else -> AdminSettingsTab(store)
             }
-        }
-    }
-}
-
-@Composable
-private fun DeliveryShell(
-    store: PartnerStore,
-    deliveryName: String,
-    deliveryPhone: String
-) {
-    Scaffold(
-        topBar = {
-            PartnerTopHeader(
-                title = store.settings.shopName,
-                subtitle = "Delivery • $deliveryName",
-                onLogout = { store.logout() }
-            )
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            DeliveryBoyDashboard(
-                store = store,
-                deliveryPhone = deliveryPhone,
-                deliveryName = deliveryName
-            )
         }
     }
 }
@@ -401,6 +390,7 @@ private fun DeliveryShell(
 private fun PartnerTopHeader(
     title: String,
     subtitle: String,
+    onTestChime: () -> Unit,
     onLogout: () -> Unit
 ) {
     Row(
@@ -426,41 +416,21 @@ private fun PartnerTopHeader(
                 color = PartnerColors.TextDark
             )
         }
-        IconButton(onClick = onLogout) {
-            Icon(
-                imageVector = Icons.Default.Logout,
-                contentDescription = "Sign Out",
-                tint = PartnerColors.OceanDeep
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onTestChime) {
+                Icon(
+                    imageVector = Icons.Default.NotificationsActive,
+                    contentDescription = "Test Order Alert Sound",
+                    tint = PartnerColors.OceanDeep
+                )
+            }
+            IconButton(onClick = onLogout) {
+                Icon(
+                    imageVector = Icons.Default.Logout,
+                    contentDescription = "Sign Out",
+                    tint = PartnerColors.OceanDeep
+                )
+            }
         }
-    }
-}
-
-@Composable
-private fun LoginRolePill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) PartnerColors.OceanDeep else PartnerColors.CardWhite)
-            .border(
-                1.dp,
-                if (selected) PartnerColors.OceanDeep else PartnerColors.Border,
-                RoundedCornerShape(50)
-            )
-            .clickable(onClick = onClick)
-            .padding(vertical = 11.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (selected) Color.White else PartnerColors.TextDark
-        )
     }
 }
