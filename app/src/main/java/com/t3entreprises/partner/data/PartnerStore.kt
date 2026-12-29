@@ -56,7 +56,8 @@ data class ShopSettings(
     val storeLocationLabel: String = "T3 Entreprises Mart, Palin H.Q.",
     val centerLat: Double = MartGeo.PALIN_HQ_LAT,
     val centerLng: Double = MartGeo.PALIN_HQ_LNG,
-    val deliveryRadiusKm: Double = 10.0
+    val deliveryRadiusKm: Double = 10.0,
+    val customCategories: List<String> = emptyList()
 )
 
 data class ProductVariant(
@@ -175,6 +176,43 @@ class PartnerStore(context: Context) {
         }
     }
 
+    fun allCategories(presets: List<String>): List<String> {
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<String>()
+        val sources = presets + settings.customCategories + products.map { it.category }
+        for (raw in sources) {
+            val clean = raw.trim()
+            if (clean.isBlank() || clean.equals("All", ignoreCase = true)) continue
+            val key = clean.lowercase()
+            if (seen.add(key)) {
+                result.add(clean)
+            }
+        }
+        return result
+    }
+
+    fun addCustomCategory(categoryName: String): String {
+        val clean = categoryName.trim()
+        if (clean.isBlank()) return "Enter a category name"
+        if (clean.equals("All", ignoreCase = true)) return "\"All\" is reserved"
+        val exists = settings.customCategories.any { it.equals(clean, ignoreCase = true) }
+        if (!exists) {
+            val updatedList = settings.customCategories + clean
+            settings = settings.copy(customCategories = updatedList)
+            db.collection("settings").document("shop")
+                .set(hashMapOf("customCategories" to updatedList), SetOptions.merge())
+        }
+        return "Category \"$clean\" ready"
+    }
+
+    fun updateVariantStock(product: ProductGroup, variantId: String, newStock: Int) {
+        val safeStock = newStock.coerceAtLeast(0)
+        val updatedVariants = product.variants.map { v ->
+            if (v.id == variantId) v.copy(stock = safeStock) else v
+        }
+        saveProduct(product.copy(variants = updatedVariants))
+    }
+
     private fun restoreSession() {
         val role = prefs.getString("role", null) ?: return
         if (role != "ADMIN") {
@@ -226,6 +264,8 @@ class PartnerStore(context: Context) {
             .addSnapshotListener { snap, _ ->
                 if (snap != null && snap.exists()) {
                     val perKm = (snap.getLong("feePerKm") ?: 20L).toInt().coerceAtLeast(1)
+                    val rawCats = snap.get("customCategories") as? List<*> ?: emptyList<Any>()
+                    val customCats = rawCats.mapNotNull { it?.toString()?.trim() }.filter { it.isNotBlank() }
                     settings = ShopSettings(
                         shopName = snap.getString("shopName").orEmpty().ifBlank { "T3 Entreprises Mart" },
                         upiId = snap.getString("upiId").orEmpty().ifBlank { "t3entreprises@upi" },
@@ -235,7 +275,8 @@ class PartnerStore(context: Context) {
                             .ifBlank { "T3 Entreprises Mart, Palin H.Q." },
                         centerLat = snap.getDouble("centerLat") ?: MartGeo.PALIN_HQ_LAT,
                         centerLng = snap.getDouble("centerLng") ?: MartGeo.PALIN_HQ_LNG,
-                        deliveryRadiusKm = snap.getDouble("deliveryRadiusKm") ?: 10.0
+                        deliveryRadiusKm = snap.getDouble("deliveryRadiusKm") ?: 10.0,
+                        customCategories = customCats
                     )
                 }
             }
@@ -281,7 +322,6 @@ class PartnerStore(context: Context) {
     }
 
     private fun parseLegacyItemString(raw: String): SaleLineItem {
-        // Matches patterns like "2x Salt bag (1 unit) - ₹700" or "3x Maggi - ₹42"
         val trimmed = raw.trim()
         val qtyRegex = Regex("""^(\d+)\s*[xX×]\s*(.+)$""")
         val qtyMatch = qtyRegex.find(trimmed)
@@ -295,7 +335,6 @@ class PartnerStore(context: Context) {
             rest = rest.substring(0, priceMatch.range.first).trim()
         }
 
-        // Strip trailing "(packSize)" for clean product matching
         val cleanName = rest.replace(Regex("""\s*\([^)]*\)\s*$"""), "").trim().ifBlank { rest }
         val unitPrice = if (qty > 0) lineTotal / qty else lineTotal
         return SaleLineItem(
@@ -607,7 +646,8 @@ class PartnerStore(context: Context) {
             "storeLocationLabel" to newSettings.storeLocationLabel,
             "centerLat" to newSettings.centerLat,
             "centerLng" to newSettings.centerLng,
-            "deliveryRadiusKm" to newSettings.deliveryRadiusKm
+            "deliveryRadiusKm" to newSettings.deliveryRadiusKm,
+            "customCategories" to newSettings.customCategories
         )
         db.collection("settings").document("shop").set(data, SetOptions.merge())
     }
