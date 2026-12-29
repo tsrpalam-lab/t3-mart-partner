@@ -37,7 +37,7 @@ object MartGeo {
 }
 
 data class PartnerSession(
-    val role: String, // "ADMIN" or "DELIVERY"
+    val role: String, // "ADMIN"
     val name: String,
     val phone: String
 )
@@ -83,6 +83,16 @@ data class ProductGroup(
     val variants: List<ProductVariant> = emptyList()
 )
 
+data class SaleLineItem(
+    val productId: String = "",
+    val productName: String = "",
+    val category: String = "",
+    val section: String = "", // "WHOLESALE", "REGULAR", or "" for auto-lookup
+    val quantity: Int = 1,
+    val unitPrice: Double = 0.0,
+    val lineTotal: Double = 0.0
+)
+
 data class PartnerOrder(
     val id: String = "",
     val customerName: String = "",
@@ -91,6 +101,7 @@ data class PartnerOrder(
     val lat: Double = MartGeo.PALIN_HQ_LAT,
     val lng: Double = MartGeo.PALIN_HQ_LNG,
     val items: List<String> = emptyList(),
+    val structuredItems: List<SaleLineItem> = emptyList(),
     val itemTotal: Int = 0,
     val deliveryFee: Int = 20,
     val grandTotal: Int = 0,
@@ -103,6 +114,19 @@ data class PartnerOrder(
     val deliveryCode: String = "",
     val assignedDeliveryPhone: String = "",
     val assignedDeliveryName: String = ""
+)
+
+data class PosSaleRecord(
+    val id: String = "",
+    val timestampMillis: Long = 0L,
+    val paymentMethod: String = "CASH",
+    val totalAmount: Double = 0.0,
+    val cashAmount: Double = 0.0,
+    val upiAmount: Double = 0.0,
+    val creditAmount: Double = 0.0,
+    val customerName: String = "",
+    val creditSettled: Boolean = false,
+    val items: List<SaleLineItem> = emptyList()
 )
 
 data class DeliveryBoy(
@@ -130,6 +154,8 @@ class PartnerStore(context: Context) {
         private set
     var orders by mutableStateOf(emptyList<PartnerOrder>())
         private set
+    var posSales by mutableStateOf(emptyList<PosSaleRecord>())
+        private set
     var deliveryBoys by mutableStateOf(emptyList<DeliveryBoy>())
         private set
 
@@ -139,15 +165,26 @@ class PartnerStore(context: Context) {
         listenSettings()
         listenProducts()
         listenOrders()
+        listenPosSales()
         listenDeliveryBoys()
+    }
+
+    fun activePendingOrderCount(): Int {
+        return orders.count {
+            it.status != "DELIVERED" && it.status != "DECLINED"
+        }
     }
 
     private fun restoreSession() {
         val role = prefs.getString("role", null) ?: return
+        if (role != "ADMIN") {
+            prefs.edit().clear().apply()
+            return
+        }
         val name = prefs.getString("name", "") ?: ""
         val phone = prefs.getString("phone", "") ?: ""
         if (phone.isNotBlank()) {
-            session = PartnerSession(role = role, name = name, phone = phone)
+            session = PartnerSession(role = "ADMIN", name = name, phone = phone)
         }
     }
 
@@ -243,15 +280,47 @@ class PartnerStore(context: Context) {
             }
     }
 
+    private fun parseLegacyItemString(raw: String): SaleLineItem {
+        // Matches patterns like "2x Salt bag (1 unit) - ₹700" or "3x Maggi - ₹42"
+        val trimmed = raw.trim()
+        val qtyRegex = Regex("""^(\d+)\s*[xX×]\s*(.+)$""")
+        val qtyMatch = qtyRegex.find(trimmed)
+        val qty = qtyMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+        var rest = qtyMatch?.groupValues?.getOrNull(2)?.trim() ?: trimmed
+
+        val priceRegex = Regex("""[-–—]\s*₹\s*([0-9]+(?:\.[0-9]+)?)\s*$""")
+        val priceMatch = priceRegex.find(rest)
+        val lineTotal = priceMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+        if (priceMatch != null) {
+            rest = rest.substring(0, priceMatch.range.first).trim()
+        }
+
+        // Strip trailing "(packSize)" for clean product matching
+        val cleanName = rest.replace(Regex("""\s*\([^)]*\)\s*$"""), "").trim().ifBlank { rest }
+        val unitPrice = if (qty > 0) lineTotal / qty else lineTotal
+        return SaleLineItem(
+            productName = cleanName,
+            quantity = qty,
+            unitPrice = unitPrice,
+            lineTotal = lineTotal
+        )
+    }
+
     private fun listenOrders() {
         db.collection("orders")
             .addSnapshotListener { snap, _ ->
                 if (snap == null) return@addSnapshotListener
                 val list = snap.documents.map { doc ->
                     val rawItems = doc.get("items") as? List<*> ?: emptyList<Any>()
-                    val formattedItems = rawItems.mapNotNull { entry ->
+                    val formattedItems = mutableListOf<String>()
+                    val structured = mutableListOf<SaleLineItem>()
+
+                    for (entry in rawItems) {
                         when (entry) {
-                            is String -> entry
+                            is String -> {
+                                formattedItems.add(entry)
+                                structured.add(parseLegacyItemString(entry))
+                            }
                             is Map<*, *> -> {
                                 val qty = (entry["qty"] as? Number)?.toInt()
                                     ?: (entry["quantity"] as? Number)?.toInt() ?: 1
@@ -260,15 +329,36 @@ class PartnerStore(context: Context) {
                                     ?: entry["title"]?.toString() ?: "Item"
                                 val pack = entry["packSize"]?.toString()
                                     ?: entry["variantLabel"]?.toString().orEmpty()
-                                val lineTotal = (entry["lineTotal"] as? Number)?.toInt()
-                                    ?: ((entry["price"] as? Number)?.toInt()?.times(qty))
+                                val unitPrice = (entry["unitPrice"] as? Number)?.toDouble()
+                                    ?: (entry["price"] as? Number)?.toDouble() ?: 0.0
+                                val lineTotal = (entry["lineTotal"] as? Number)?.toDouble()
+                                    ?: (unitPrice * qty)
                                 val packPart = if (pack.isNotBlank()) " ($pack)" else ""
-                                val pricePart = if (lineTotal != null) " - ₹$lineTotal" else ""
-                                "${qty}x $name$packPart$pricePart"
+                                val pricePart = if (lineTotal > 0.0) " - ₹${lineTotal.toInt()}" else ""
+                                formattedItems.add("${qty}x $name$packPart$pricePart")
+
+                                structured.add(
+                                    SaleLineItem(
+                                        productId = entry["productId"]?.toString().orEmpty(),
+                                        productName = name,
+                                        category = entry["category"]?.toString().orEmpty(),
+                                        section = entry["section"]?.toString().orEmpty(),
+                                        quantity = qty,
+                                        unitPrice = unitPrice,
+                                        lineTotal = lineTotal
+                                    )
+                                )
                             }
-                            else -> entry?.toString()
+                            else -> {
+                                val str = entry?.toString().orEmpty()
+                                if (str.isNotBlank()) {
+                                    formattedItems.add(str)
+                                    structured.add(parseLegacyItemString(str))
+                                }
+                            }
                         }
                     }
+
                     PartnerOrder(
                         id = doc.getString("id").orEmpty().ifBlank { doc.id },
                         customerName = doc.getString("customerName").orEmpty().ifBlank { "Customer" },
@@ -277,6 +367,7 @@ class PartnerStore(context: Context) {
                         lat = doc.getDouble("lat") ?: MartGeo.PALIN_HQ_LAT,
                         lng = doc.getDouble("lng") ?: MartGeo.PALIN_HQ_LNG,
                         items = formattedItems,
+                        structuredItems = structured,
                         itemTotal = (doc.getLong("itemTotal") ?: 0L).toInt(),
                         deliveryFee = (doc.getLong("deliveryFee") ?: 20L).toInt(),
                         grandTotal = (doc.getLong("grandTotal") ?: 0L).toInt(),
@@ -292,6 +383,57 @@ class PartnerStore(context: Context) {
                     )
                 }.sortedByDescending { it.createdAt }
                 orders = list
+            }
+    }
+
+    private fun listenPosSales() {
+        db.collection("pos_sales")
+            .addSnapshotListener { snap, _ ->
+                if (snap == null) return@addSnapshotListener
+                val list = snap.documents.map { doc ->
+                    val rawItems = doc.get("items") as? List<*> ?: emptyList<Any>()
+                    val parsedItems = rawItems.mapNotNull { entry ->
+                        val m = entry as? Map<*, *> ?: return@mapNotNull null
+                        val qty = (m["quantity"] as? Number)?.toInt()
+                            ?: (m["qty"] as? Number)?.toInt() ?: 1
+                        val unit = (m["unitPrice"] as? Number)?.toDouble() ?: 0.0
+                        val total = (m["lineTotal"] as? Number)?.toDouble() ?: (unit * qty)
+                        SaleLineItem(
+                            productId = m["productId"]?.toString().orEmpty(),
+                            productName = m["productName"]?.toString().orEmpty().ifBlank { "Item" },
+                            category = m["category"]?.toString().orEmpty(),
+                            section = m["section"]?.toString().orEmpty().ifBlank { "WHOLESALE" },
+                            quantity = qty,
+                            unitPrice = unit,
+                            lineTotal = total
+                        )
+                    }
+
+                    val totalAmount = (doc.get("totalAmount") as? Number)?.toDouble() ?: 0.0
+                    val paymentMethod = doc.getString("paymentMethod").orEmpty().ifBlank { "CASH" }
+                    val rawCash = (doc.get("cashAmount") as? Number)?.toDouble() ?: 0.0
+                    val rawUpi = (doc.get("upiAmount") as? Number)?.toDouble() ?: 0.0
+                    val rawCredit = (doc.get("creditAmount") as? Number)?.toDouble() ?: 0.0
+                    val hasBreakdown = rawCash > 0.0 || rawUpi > 0.0 || rawCredit > 0.0
+
+                    val effCash = if (hasBreakdown) rawCash else if (paymentMethod.equals("CASH", true)) totalAmount else 0.0
+                    val effUpi = if (hasBreakdown) rawUpi else if (paymentMethod.equals("UPI", true)) totalAmount else 0.0
+                    val effCredit = if (hasBreakdown) rawCredit else 0.0
+
+                    PosSaleRecord(
+                        id = doc.getString("id").orEmpty().ifBlank { doc.id },
+                        timestampMillis = (doc.get("timestampMillis") as? Number)?.toLong() ?: 0L,
+                        paymentMethod = paymentMethod,
+                        totalAmount = totalAmount,
+                        cashAmount = effCash,
+                        upiAmount = effUpi,
+                        creditAmount = effCredit,
+                        customerName = doc.getString("customerName").orEmpty(),
+                        creditSettled = doc.getBoolean("creditSettled") ?: false,
+                        items = parsedItems
+                    )
+                }.sortedByDescending { it.timestampMillis }
+                posSales = list
             }
     }
 
