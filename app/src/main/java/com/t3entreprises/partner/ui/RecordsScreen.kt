@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -58,14 +59,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.t3entreprises.partner.data.PartnerOrder
 import com.t3entreprises.partner.data.PartnerStore
-import com.t3entreprises.partner.data.PosSaleRecord
 import com.t3entreprises.partner.data.ProductGroup
 import com.t3entreprises.partner.data.SaleLineItem
 import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
@@ -119,10 +117,10 @@ private data class CategoryStat(
     val products: List<ProductStat>
 )
 
-private data class PendingCreditEntry(
+private data class MergedCreditCustomer(
     val customerName: String,
-    val amount: Double,
-    val timestampMillis: Long
+    val totalCredit: Double,
+    val billCount: Int
 )
 
 private val AccentUpi = Color(0xFF1D4ED8)
@@ -203,12 +201,11 @@ fun AdminRecordsTab(store: PartnerStore) {
     var sourceScope by remember { mutableStateOf(SourceScope.ALL) }
     var sectionScope by remember { mutableStateOf(SectionScope.WHOLESALE) }
     var rankMetric by remember { mutableStateOf(RankMetric.REVENUE) }
-    var showPendingCreditList by remember { mutableStateOf(false) }
+    var expandFullSheet by remember { mutableStateOf(false) }
 
     var drillCategory by remember { mutableStateOf<CategoryStat?>(null) }
     var drillProductName by remember { mutableStateOf<String?>(null) }
 
-    // Build fast product lookup maps (id + lowercase name) to resolve category & section
     val productById = remember(store.products) {
         store.products.associateBy { it.id }
     }
@@ -232,13 +229,11 @@ fun AdminRecordsTab(store: PartnerStore) {
         return section to category
     }
 
-    // Valid (non-declined) online orders & counter sales
     val validOrders = remember(store.orders) {
         store.orders.filter { !it.status.equals("DECLINED", ignoreCase = true) }
     }
     val allPosSales = store.posSales
 
-    // All enriched line items across all time (used for 12-month product seasonality too)
     val allEnrichedItems = remember(validOrders, allPosSales, store.products) {
         val result = mutableListOf<EnrichedSaleItem>()
         for (order in validOrders) {
@@ -276,7 +271,6 @@ fun AdminRecordsTab(store: PartnerStore) {
         result
     }
 
-    // Filtered orders & counter sales for active time + source filters
     val filteredOrders = remember(validOrders, timeScope, pickedYear, pickedMonth, sourceScope) {
         if (sourceScope == SourceScope.COUNTER) emptyList()
         else validOrders.filter { isInTimeScope(it.createdAt, timeScope, pickedYear, pickedMonth) }
@@ -286,7 +280,6 @@ fun AdminRecordsTab(store: PartnerStore) {
         else allPosSales.filter { isInTimeScope(it.timestampMillis, timeScope, pickedYear, pickedMonth) }
     }
 
-    // Payment totals
     val onlineUpi = filteredOrders
         .filter { it.paymentMethod.contains("UPI", ignoreCase = true) }
         .sumOf { it.grandTotal.toDouble() }
@@ -306,19 +299,45 @@ fun AdminRecordsTab(store: PartnerStore) {
     val grandRevenue = filteredOrders.sumOf { it.grandTotal.toDouble() } +
         filteredPosSales.sumOf { it.totalAmount }
 
-    val pendingCreditEntries = remember(filteredPosSales) {
+    // Merged pending credit per customer (e.g. if same customer took credit twice)
+    val mergedCredits = remember(filteredPosSales) {
         filteredPosSales
             .filter { !it.creditSettled && it.creditAmount > 0.0 }
-            .map {
-                PendingCreditEntry(
-                    customerName = it.customerName.ifBlank { "Unnamed Customer" },
-                    amount = it.creditAmount,
-                    timestampMillis = it.timestampMillis
+            .groupBy { it.customerName.trim().ifBlank { "Unnamed Customer" }.lowercase() }
+            .values
+            .map { group ->
+                MergedCreditCustomer(
+                    customerName = group.first().customerName.trim().ifBlank { "Unnamed Customer" },
+                    totalCredit = group.sumOf { it.creditAmount },
+                    billCount = group.size
                 )
             }
+            .sortedByDescending { it.totalCredit }
     }
 
-    // Filtered line items for product & category rankings
+    // Auto-merged Sales Register lines (Pepsi 5 + Pepsi 2 -> Pepsi x 7)
+    val mergedLedgerLines = remember(allEnrichedItems, timeScope, pickedYear, pickedMonth, sourceScope) {
+        allEnrichedItems
+            .filter { item ->
+                isInTimeScope(item.timestampMillis, timeScope, pickedYear, pickedMonth) &&
+                    (sourceScope == SourceScope.ALL || item.source == sourceScope)
+            }
+            .groupBy { it.productName.trim().lowercase() }
+            .values
+            .map { group ->
+                val sample = group.first()
+                ProductStat(
+                    productName = sample.productName,
+                    category = sample.category,
+                    section = sample.section,
+                    totalQty = group.sumOf { it.quantity },
+                    totalRevenue = group.sumOf { it.revenue }
+                )
+            }
+            .sortedByDescending { it.totalQty }
+    }
+
+    // Scoped items for Top 5 & Category Bar Charts (also filtered by Wholesale/Regular/All)
     val scopedItems = remember(
         allEnrichedItems,
         timeScope,
@@ -339,7 +358,6 @@ fun AdminRecordsTab(store: PartnerStore) {
         }
     }
 
-    // Top 5 overall products across ALL categories (respecting Time + Source + Wholesale/Regular)
     val top5Products = remember(scopedItems, rankMetric) {
         scopedItems
             .groupBy { it.productName.trim().lowercase() }
@@ -360,7 +378,6 @@ fun AdminRecordsTab(store: PartnerStore) {
             .take(5)
     }
 
-    // Category bar chart stats (each category holds its ranked product list)
     val categoryStats = remember(scopedItems, rankMetric) {
         scopedItems
             .groupBy { it.category.ifBlank { "General" } }
@@ -393,7 +410,6 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
     }
 
-    // 12-Month revenue trend for chartYear (respecting sourceScope)
     val monthlyTotals = remember(validOrders, allPosSales, chartYear, sourceScope) {
         val arr = DoubleArray(12) { 0.0 }
         val cal = Calendar.getInstance()
@@ -420,6 +436,12 @@ fun AdminRecordsTab(store: PartnerStore) {
         arr.toList()
     }
 
+    val periodLabel = if (timeScope == TimeScope.PICK_MONTH) {
+        formatMonthYear(pickedYear, pickedMonth)
+    } else {
+        timeScope.label
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -440,7 +462,6 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
         }
 
-        // Optional Month Picker when Pick Month is active
         if (timeScope == TimeScope.PICK_MONTH) {
             item {
                 Card(
@@ -522,7 +543,7 @@ fun AdminRecordsTab(store: PartnerStore) {
                     ) {
                         Column {
                             Text(
-                                text = "TOTAL SALES (${if (timeScope == TimeScope.PICK_MONTH) formatMonthYear(pickedYear, pickedMonth) else timeScope.label.uppercase()})",
+                                text = "TOTAL SALES (${periodLabel.uppercase()})",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = PartnerColors.SkyTop
@@ -581,57 +602,197 @@ fun AdminRecordsTab(store: PartnerStore) {
                             amount = formatRs(totalCredit),
                             accent = AccentCredit,
                             bg = AccentCreditBg,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { showPendingCreditList = !showPendingCreditList }
+                            modifier = Modifier.weight(1f)
                         )
                     }
+                }
+            }
+        }
 
-                    if (pendingCreditEntries.isNotEmpty()) {
+        // 4. AUTO-MERGED SALES SUMMARY SHEET (Product x Total Qty + Payment Totals + Credit Names)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+                border = BorderStroke(1.dp, PartnerColors.Border)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White.copy(alpha = 0.12f))
-                                .clickable { showPendingCreditList = !showPendingCreditList }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "${pendingCreditEntries.size} Pending Credit (Udhaar) bills",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = PartnerColors.YellowCta
-                            )
                             Icon(
-                                imageVector = if (showPendingCreditList) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = "Toggle Credit List",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
+                                imageVector = Icons.Default.ReceiptLong,
+                                contentDescription = "Sales Sheet",
+                                tint = PartnerColors.OceanDeep,
+                                modifier = Modifier.size(20.dp)
                             )
+                            Column {
+                                Text(
+                                    text = "$periodLabel Sales Sheet",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PartnerColors.TextDark
+                                )
+                                Text(
+                                    text = "Same products auto-added together (${mergedLedgerLines.size} items)",
+                                    fontSize = 11.sp,
+                                    color = PartnerColors.TextMuted
+                                )
+                            }
+                        }
+                        if (mergedLedgerLines.size > 10) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = PartnerColors.OceanLight,
+                                modifier = Modifier.clickable { expandFullSheet = !expandFullSheet }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (expandFullSheet) "Less" else "All ${mergedLedgerLines.size}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PartnerColors.OceanDeep
+                                    )
+                                    Icon(
+                                        imageVector = if (expandFullSheet) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        tint = PartnerColors.OceanDeep,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    if (showPendingCreditList && pendingCreditEntries.isNotEmpty()) {
+                    HorizontalDivider(color = PartnerColors.Border)
+
+                    if (mergedLedgerLines.isEmpty()) {
+                        Text(
+                            text = "No items sold in this period yet.",
+                            fontSize = 13.sp,
+                            color = PartnerColors.TextMuted,
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                    } else {
+                        // Header row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "PRODUCT",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PartnerColors.TextMuted,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "QTY",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PartnerColors.TextMuted,
+                                modifier = Modifier.width(56.dp),
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "AMOUNT",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PartnerColors.TextMuted,
+                                modifier = Modifier.width(78.dp),
+                                textAlign = TextAlign.End
+                            )
+                        }
+
+                        val shownLines = if (expandFullSheet) mergedLedgerLines else mergedLedgerLines.take(10)
+                        shownLines.forEachIndexed { idx, line ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (idx % 2 == 0) PartnerColors.Canvas.copy(alpha = 0.65f) else Color.Transparent)
+                                    .clickable { drillProductName = line.productName }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = line.productName,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PartnerColors.TextDark,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "×${line.totalQty}",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PartnerColors.OceanDeep,
+                                    modifier = Modifier.width(56.dp),
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = formatRs(line.totalRevenue),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PartnerColors.TextDark,
+                                    modifier = Modifier.width(78.dp),
+                                    textAlign = TextAlign.End
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = PartnerColors.Border)
+
+                    // Payment totals directly below products
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        LedgerTotalRow("UPI Received", formatRs(totalUpi), AccentUpi)
+                        LedgerTotalRow("Cash Received", formatRs(totalCash), AccentCash)
+                        LedgerTotalRow("Credit (Udhaar)", formatRs(totalCredit), AccentCredit)
+                        HorizontalDivider(color = PartnerColors.Border.copy(alpha = 0.6f))
+                        LedgerTotalRow("Grand Total", formatRs(grandRevenue), PartnerColors.OceanDeep, boldLabel = true)
+                    }
+
+                    // Credits with bold customer names right below payment totals
+                    if (mergedCredits.isNotEmpty()) {
+                        HorizontalDivider(color = PartnerColors.Border)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
+                                .background(AccentCreditBg)
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            pendingCreditEntries.forEach { entry ->
-                                val dateStr = SimpleDateFormat("dd MMM", Locale.US)
-                                    .format(Date(entry.timestampMillis))
+                            Text(
+                                text = "CREDITS (UDHAAR) — ${mergedCredits.size} CUSTOMER${if (mergedCredits.size == 1) "" else "S"}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = AccentCredit
+                            )
+                            mergedCredits.forEach { c ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "${entry.customerName}  •  $dateStr",
+                                        text = if (c.billCount > 1) "${c.customerName} (${c.billCount} bills)" else c.customerName,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = PartnerColors.TextDark,
@@ -640,7 +801,7 @@ fun AdminRecordsTab(store: PartnerStore) {
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = formatRs(entry.amount),
+                                        text = formatRs(c.totalCredit),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = AccentCredit
@@ -653,7 +814,7 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
         }
 
-        // 4. Wholesale vs Regular Switch + Metric Toggle (Revenue vs Units)
+        // 5. Wholesale vs Regular Switch + Metric Toggle (Revenue vs Units)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -716,7 +877,7 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
         }
 
-        // 5. TOP 5 MOST-SOLD PRODUCTS (Across ALL categories!)
+        // 6. TOP 5 MOST-SOLD PRODUCTS (Across ALL categories!)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -822,7 +983,7 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
         }
 
-        // 6. CATEGORY BAR DIAGRAM (Tap any category -> Product Ranking!)
+        // 7. CATEGORY BAR DIAGRAM (Tap any category -> Product Ranking!)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -915,7 +1076,7 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
         }
 
-        // 7. 12-MONTH SALES TREND BAR CHART
+        // 8. 12-MONTH SALES TREND BAR CHART
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -977,7 +1138,7 @@ fun AdminRecordsTab(store: PartnerStore) {
                         }
                     )
                     Text(
-                        text = "Tip: Tap any month bar to jump straight to that month's Top 5 & Categories.",
+                        text = "Tip: Tap any month bar to jump straight to that month's Sales Sheet, Top 5 & Categories.",
                         fontSize = 11.sp,
                         color = PartnerColors.TextMuted
                     )
@@ -988,7 +1149,6 @@ fun AdminRecordsTab(store: PartnerStore) {
         item { Spacer(Modifier.height(16.dp)) }
     }
 
-    // Category Drill-Down Dialog (All Products in Selected Category + Search)
     drillCategory?.let { cat ->
         CategoryProductsDialog(
             categoryStat = cat,
@@ -1000,13 +1160,39 @@ fun AdminRecordsTab(store: PartnerStore) {
         )
     }
 
-    // Product 12-Month Seasonality Dialog
     drillProductName?.let { pName ->
         ProductMonthlyTrendDialog(
             productName = pName,
             allItems = allEnrichedItems,
             initialYear = chartYear,
             onDismiss = { drillProductName = null }
+        )
+    }
+}
+
+@Composable
+private fun LedgerTotalRow(
+    label: String,
+    value: String,
+    valueColor: Color,
+    boldLabel: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = if (boldLabel) 14.sp else 13.sp,
+            fontWeight = if (boldLabel) FontWeight.ExtraBold else FontWeight.SemiBold,
+            color = if (boldLabel) PartnerColors.TextDark else PartnerColors.TextMuted
+        )
+        Text(
+            text = value,
+            fontSize = if (boldLabel) 15.sp else 13.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = valueColor
         )
     }
 }
@@ -1157,7 +1343,7 @@ private fun MonthlyVerticalBarChart(
                             onMonthTap?.invoke(idx)
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Bottom
+                    verticalAlignment = Alignment.Bottom
                 ) {
                     Box(
                         modifier = Modifier
