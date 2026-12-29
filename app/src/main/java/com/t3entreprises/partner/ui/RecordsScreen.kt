@@ -1343,7 +1343,7 @@ private fun MonthlyVerticalBarChart(
                             onMonthTap?.invoke(idx)
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalAlignment = Alignment.Bottom
+                    verticalArrangement = Arrangement.Bottom
                 ) {
                     Box(
                         modifier = Modifier
