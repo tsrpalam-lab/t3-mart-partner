@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -109,6 +110,16 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
+
+private const val MAX_PHOTOS_PER_VARIANT = 5
+
+private fun photoSlotLabel(index: Int): String = when (index) {
+    0 -> "Front"
+    1 -> "Back"
+    2 -> "Label"
+    3 -> "Side"
+    else -> "Extra"
+}
 
 internal fun formatOrderItemLine(raw: Any?): String {
     if (raw == null) return "Item"
@@ -510,7 +521,7 @@ private fun AdminOrderCard(
 }
 
 // ============================================================
-// TAB 2: ADD PRODUCT + CATEGORY SHELF
+// TAB 2: ADD PRODUCT (MULTI-PHOTO) + CATEGORY SHELF
 // ============================================================
 private data class EditableVariantRow(
     val id: String = UUID.randomUUID().toString(),
@@ -519,9 +530,12 @@ private data class EditableVariantRow(
     val priceText: String = "",
     val stockText: String = "10",
     val codAllowed: Boolean = true,
-    val photoPath: String = "",
+    val photoPaths: List<String> = emptyList(),
     val barcode: String = ""
-)
+) {
+    val mainPhoto: String
+        get() = photoPaths.firstOrNull().orEmpty()
+}
 
 private data class QuickStockTarget(
     val product: ProductGroup,
@@ -591,6 +605,10 @@ fun AdminProductsTab(store: PartnerStore) {
             variantRows.add(EditableVariantRow())
         } else {
             group.variants.forEach { v ->
+                val photos = v.photoPaths
+                    .filter { it.isNotBlank() }
+                    .ifEmpty { if (v.photoPath.isNotBlank()) listOf(v.photoPath) else emptyList() }
+                    .take(MAX_PHOTOS_PER_VARIANT)
                 variantRows.add(
                     EditableVariantRow(
                         id = v.id.ifBlank { UUID.randomUUID().toString() },
@@ -599,7 +617,7 @@ fun AdminProductsTab(store: PartnerStore) {
                         priceText = if (v.price > 0) v.price.toString() else "",
                         stockText = v.stock.toString(),
                         codAllowed = v.codAllowed,
-                        photoPath = v.photoPath.ifBlank { v.photoPaths.firstOrNull().orEmpty() },
+                        photoPaths = photos,
                         barcode = v.barcode
                     )
                 )
@@ -608,7 +626,20 @@ fun AdminProductsTab(store: PartnerStore) {
         showShelf = false
     }
 
-    // Gallery picker -> ML Kit Studio white-background cutout
+    fun appendPhotoToVariant(variantIdx: Int, photoData: String) {
+        val idx = variantIdx.coerceIn(0, (variantRows.size - 1).coerceAtLeast(0))
+        if (variantRows.isEmpty()) return
+        val current = variantRows[idx]
+        if (current.photoPaths.size >= MAX_PHOTOS_PER_VARIANT) {
+            Toast.makeText(context, "Max $MAX_PHOTOS_PER_VARIANT photos reached. Remove one first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val nextSlot = photoSlotLabel(current.photoPaths.size)
+        variantRows[idx] = current.copy(photoPaths = current.photoPaths + photoData)
+        Toast.makeText(context, "$nextSlot photo added (${current.photoPaths.size + 1}/$MAX_PHOTOS_PER_VARIANT)!", Toast.LENGTH_SHORT).show()
+    }
+
+    // Gallery picker -> ML Kit Studio white-background cutout (appends to photo strip)
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -618,18 +649,14 @@ fun AdminProductsTab(store: PartnerStore) {
             val res = PhotoStudio.processUri(context, uri)
             processingPhoto = false
             if (res.success && res.photoData.isNotBlank()) {
-                val idx = activePhotoVariantIndex.coerceIn(0, (variantRows.size - 1).coerceAtLeast(0))
-                if (variantRows.isNotEmpty()) {
-                    variantRows[idx] = variantRows[idx].copy(photoPath = res.photoData)
-                }
-                Toast.makeText(context, "Background removed & photo ready!", Toast.LENGTH_SHORT).show()
+                appendPhotoToVariant(activePhotoVariantIndex, res.photoData)
             } else {
                 Toast.makeText(context, res.message.ifBlank { "Could not process photo" }, Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    // Camera preview -> ML Kit Studio white-background cutout
+    // Camera preview -> ML Kit Studio white-background cutout (appends to photo strip)
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview()
     ) { bmp ->
@@ -639,11 +666,7 @@ fun AdminProductsTab(store: PartnerStore) {
             val res = PhotoStudio.processBitmap(bmp)
             processingPhoto = false
             if (res.success && res.photoData.isNotBlank()) {
-                val idx = activePhotoVariantIndex.coerceIn(0, (variantRows.size - 1).coerceAtLeast(0))
-                if (variantRows.isNotEmpty()) {
-                    variantRows[idx] = variantRows[idx].copy(photoPath = res.photoData)
-                }
-                Toast.makeText(context, "Background removed & photo ready!", Toast.LENGTH_SHORT).show()
+                appendPhotoToVariant(activePhotoVariantIndex, res.photoData)
             } else {
                 Toast.makeText(context, res.message.ifBlank { "Could not process photo" }, Toast.LENGTH_SHORT).show()
             }
@@ -661,6 +684,11 @@ fun AdminProductsTab(store: PartnerStore) {
     }
 
     fun triggerCameraForVariant(idx: Int) {
+        val currentCount = variantRows.getOrNull(idx)?.photoPaths?.size ?: 0
+        if (currentCount >= MAX_PHOTOS_PER_VARIANT) {
+            Toast.makeText(context, "Max $MAX_PHOTOS_PER_VARIANT photos per product. Remove one to add another.", Toast.LENGTH_SHORT).show()
+            return
+        }
         activePhotoVariantIndex = idx
         val hasPerm = ContextCompat.checkSelfPermission(
             context,
@@ -674,6 +702,11 @@ fun AdminProductsTab(store: PartnerStore) {
     }
 
     fun triggerGalleryForVariant(idx: Int) {
+        val currentCount = variantRows.getOrNull(idx)?.photoPaths?.size ?: 0
+        if (currentCount >= MAX_PHOTOS_PER_VARIANT) {
+            Toast.makeText(context, "Max $MAX_PHOTOS_PER_VARIANT photos per product. Remove one to add another.", Toast.LENGTH_SHORT).show()
+            return
+        }
         activePhotoVariantIndex = idx
         galleryLauncher.launch("image/*")
     }
@@ -691,9 +724,9 @@ fun AdminProductsTab(store: PartnerStore) {
     }
 
     fun runAiAutoFill() {
-        val firstPhoto = variantRows.firstOrNull { it.photoPath.isNotBlank() }?.photoPath.orEmpty()
+        val firstPhoto = variantRows.firstOrNull { it.mainPhoto.isNotBlank() }?.mainPhoto.orEmpty()
         if (firstPhoto.isBlank()) {
-            Toast.makeText(context, "Take or pick a product photo first.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Take or pick a Front photo first.", Toast.LENGTH_SHORT).show()
             return
         }
         analyzingAi = true
@@ -757,7 +790,7 @@ fun AdminProductsTab(store: PartnerStore) {
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header card
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -772,7 +805,7 @@ fun AdminProductsTab(store: PartnerStore) {
                         )
                         Text(
                             text = if (editingProductId == null) {
-                                "Snap a photo, auto-fill details, and save to Shelf"
+                                "Add Front, Back & Label photos, auto-fill details, and save"
                             } else {
                                 "Updating existing Shelf product"
                             },
@@ -826,8 +859,10 @@ fun AdminProductsTab(store: PartnerStore) {
                     }
                 }
 
-                // PHOTO STUDIO + AUTO-FILL + FIND ONLINE PIC
-                val primaryPhoto = variantRows.firstOrNull()?.photoPath.orEmpty()
+                // MULTI-PHOTO STUDIO (FRONT, BACK, LABEL, SIDE, EXTRA) + AUTO-FILL + FIND ONLINE PIC
+                val primaryPhotos = variantRows.firstOrNull()?.photoPaths.orEmpty()
+                val nextSlotName = photoSlotLabel(primaryPhotos.size)
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
@@ -840,71 +875,176 @@ fun AdminProductsTab(store: PartnerStore) {
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(84.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White)
-                                    .border(1.dp, PartnerColors.Border, RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (processingPhoto) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(28.dp),
-                                        color = PartnerColors.OceanDeep,
-                                        strokeWidth = 3.dp
-                                    )
-                                } else {
-                                    ProductPhotoBox(
-                                        primaryPhoto,
-                                        Modifier.fillMaxSize()
-                                    )
-                                }
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                            Column {
                                 Text(
-                                    text = if (section == "WHOLESALE") "Wholesale Carton Photo" else "Regular Pack Photo",
+                                    text = if (section == "WHOLESALE") {
+                                        "Wholesale Photos (${primaryPhotos.size}/$MAX_PHOTOS_PER_VARIANT)"
+                                    } else {
+                                        "Product Photos (${primaryPhotos.size}/$MAX_PHOTOS_PER_VARIANT)"
+                                    },
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = PartnerColors.TextDark
                                 )
                                 Text(
-                                    text = "Auto removes background to clean studio white.",
+                                    text = "Add Front, Back, Label, Side — tap any pic to set as Front.",
                                     fontSize = 11.sp,
                                     color = PartnerColors.TextMuted
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { triggerCameraForVariant(0) },
-                                        enabled = !processingPhoto,
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.OceanDeep),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Camera", fontSize = 12.sp, color = Color.White)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { triggerGalleryForVariant(0) },
-                                        enabled = !processingPhoto,
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Gallery", fontSize = 12.sp)
-                                    }
-                                }
+                            }
+                            if (processingPhoto) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = PartnerColors.OceanDeep,
+                                    strokeWidth = 2.5.dp
+                                )
                             }
                         }
 
+                        // Amazon-style horizontal photo strip
+                        if (primaryPhotos.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                itemsIndexed(primaryPhotos) { photoIdx, photoData ->
+                                    val isMain = photoIdx == 0
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(86.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color.White)
+                                                .border(
+                                                    width = if (isMain) 2.dp else 1.dp,
+                                                    color = if (isMain) PartnerColors.OceanDeep else PartnerColors.Border,
+                                                    shape = RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable {
+                                                    if (!isMain && variantRows.isNotEmpty()) {
+                                                        val list = variantRows[0].photoPaths.toMutableList()
+                                                        val picked = list.removeAt(photoIdx)
+                                                        list.add(0, picked)
+                                                        variantRows[0] = variantRows[0].copy(photoPaths = list)
+                                                        Toast.makeText(context, "Moved to Front (Main) photo", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                        ) {
+                                            ProductPhotoBox(photoData, Modifier.fillMaxSize())
+
+                                            // Remove photo (x) button
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(4.dp)
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(PartnerColors.Danger)
+                                                    .clickable {
+                                                        if (variantRows.isNotEmpty()) {
+                                                            val list = variantRows[0].photoPaths.toMutableList()
+                                                            list.removeAt(photoIdx)
+                                                            variantRows[0] = variantRows[0].copy(photoPaths = list)
+                                                        }
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Remove photo",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+
+                                            // Slot label badge (Front / Back / Label / Side / Extra)
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .fillMaxWidth()
+                                                    .background(
+                                                        if (isMain) PartnerColors.OceanDeep.copy(alpha = 0.88f)
+                                                        else Color.Black.copy(alpha = 0.62f)
+                                                    )
+                                                    .padding(vertical = 2.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = photoSlotLabel(photoIdx),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(78.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(PartnerColors.Canvas)
+                                    .border(1.dp, PartnerColors.Border, RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No photos yet — tap Camera or Gallery to add Front pic",
+                                    fontSize = 12.sp,
+                                    color = PartnerColors.TextMuted
+                                )
+                            }
+                        }
+
+                        // Add photo buttons (Camera + Gallery)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { triggerCameraForVariant(0) },
+                                enabled = !processingPhoto && primaryPhotos.size < MAX_PHOTOS_PER_VARIANT,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.OceanDeep),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = if (primaryPhotos.size < MAX_PHOTOS_PER_VARIANT) "+ $nextSlotName Cam" else "Max 5 Pics",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { triggerGalleryForVariant(0) },
+                                enabled = !processingPhoto && primaryPhotos.size < MAX_PHOTOS_PER_VARIANT,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = if (primaryPhotos.size < MAX_PHOTOS_PER_VARIANT) "+ $nextSlotName Gallery" else "Max 5 Pics",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        // Auto-Fill + Find Online Pic
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1187,30 +1327,77 @@ fun AdminProductsTab(store: PartnerStore) {
                             }
 
                             if (index > 0) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    ProductPhotoBox(
-                                        row.photoPath.ifBlank { primaryPhoto },
-                                        Modifier
-                                            .size(40.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .border(1.dp, PartnerColors.Border, RoundedCornerShape(8.dp))
-                                    )
-                                    OutlinedButton(
-                                        onClick = { triggerCameraForVariant(index) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                val varPhotos = row.photoPaths
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text("Camera", fontSize = 11.sp)
+                                        ProductPhotoBox(
+                                            row.mainPhoto.ifBlank { primaryPhotos.firstOrNull().orEmpty() },
+                                            Modifier
+                                                .size(40.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .border(1.dp, PartnerColors.Border, RoundedCornerShape(8.dp))
+                                        )
+                                        Text(
+                                            text = "${varPhotos.size}/$MAX_PHOTOS_PER_VARIANT pics",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = PartnerColors.TextMuted
+                                        )
+                                        OutlinedButton(
+                                            onClick = { triggerCameraForVariant(index) },
+                                            enabled = !processingPhoto && varPhotos.size < MAX_PHOTOS_PER_VARIANT,
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("+ Cam", fontSize = 11.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { triggerGalleryForVariant(index) },
+                                            enabled = !processingPhoto && varPhotos.size < MAX_PHOTOS_PER_VARIANT,
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("+ Gallery", fontSize = 11.sp)
+                                        }
                                     }
-                                    OutlinedButton(
-                                        onClick = { triggerGalleryForVariant(index) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("Gallery", fontSize = 11.sp)
+                                    if (varPhotos.isNotEmpty()) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            itemsIndexed(varPhotos) { pIdx, pData ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(Color.White)
+                                                        .border(1.dp, PartnerColors.Border, RoundedCornerShape(8.dp))
+                                                ) {
+                                                    ProductPhotoBox(pData, Modifier.fillMaxSize())
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(2.dp)
+                                                            .size(16.dp)
+                                                            .clip(CircleShape)
+                                                            .background(PartnerColors.Danger)
+                                                            .clickable {
+                                                                val updated = row.photoPaths.toMutableList()
+                                                                updated.removeAt(pIdx)
+                                                                variantRows[index] = row.copy(photoPaths = updated)
+                                                            },
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Filled.Close,
+                                                            contentDescription = "Remove",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(11.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1222,7 +1409,7 @@ fun AdminProductsTab(store: PartnerStore) {
                     onClick = {
                         variantRows.add(
                             EditableVariantRow(
-                                photoPath = variantRows.firstOrNull()?.photoPath.orEmpty()
+                                photoPaths = variantRows.firstOrNull()?.photoPaths.orEmpty()
                             )
                         )
                     },
@@ -1242,11 +1429,12 @@ fun AdminProductsTab(store: PartnerStore) {
                             Toast.makeText(context, "Enter a product name", Toast.LENGTH_SHORT).show()
                             return@Button
                         }
-                        val firstValidPhoto = variantRows.firstOrNull { it.photoPath.isNotBlank() }?.photoPath.orEmpty()
+                        val fallbackPhotos = variantRows.firstOrNull { it.photoPaths.isNotEmpty() }?.photoPaths.orEmpty()
                         val builtVariants = variantRows.mapNotNull { r ->
                             val price = r.priceText.toIntOrNull() ?: 0
                             if (price <= 0) return@mapNotNull null
-                            val photo = r.photoPath.ifBlank { firstValidPhoto }
+                            val photos = r.photoPaths.filter { it.isNotBlank() }.ifEmpty { fallbackPhotos }
+                            val main = photos.firstOrNull().orEmpty()
                             ProductVariant(
                                 id = r.id.ifBlank { UUID.randomUUID().toString() },
                                 flavorName = r.flavorName.trim(),
@@ -1254,8 +1442,8 @@ fun AdminProductsTab(store: PartnerStore) {
                                 price = price,
                                 stock = (r.stockText.toIntOrNull() ?: 0).coerceAtLeast(0),
                                 codAllowed = r.codAllowed,
-                                photoPath = photo,
-                                photoPaths = if (photo.isNotBlank()) listOf(photo) else emptyList(),
+                                photoPath = main,
+                                photoPaths = photos,
                                 accentHex = "#0B4F71",
                                 barcode = r.barcode.trim()
                             )
@@ -1780,7 +1968,11 @@ private fun ShelfProductCard(
     onQuickDeltaStock: (ProductVariant, Int) -> Unit,
     onOpenStockEditor: (ProductVariant) -> Unit
 ) {
-    val thumb = product.variants.firstOrNull { it.photoPath.isNotBlank() }?.photoPath.orEmpty()
+    val firstVar = product.variants.firstOrNull()
+    val thumb = firstVar?.photoPaths?.firstOrNull { it.isNotBlank() }
+        ?: product.variants.firstOrNull { it.photoPath.isNotBlank() }?.photoPath.orEmpty()
+    val photoCount = firstVar?.photoPaths?.count { it.isNotBlank() }
+        ?.coerceAtLeast(if (thumb.isNotBlank()) 1 else 0) ?: 0
     val isWholesale = product.section.equals("WHOLESALE", ignoreCase = true)
 
     Card(
@@ -1802,12 +1994,29 @@ private fun ShelfProductCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(62.dp)
+                        .size(64.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color.White)
                         .border(1.dp, PartnerColors.Border, RoundedCornerShape(10.dp))
                 ) {
                     ProductPhotoBox(thumb, Modifier.fillMaxSize())
+                    if (photoCount > 1) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(3.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(PartnerColors.OceanDeep.copy(alpha = 0.88f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "$photoCount pics",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
                 }
 
                 Column(
