@@ -643,7 +643,7 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
 
         itemsByMonth.entries
-            .sortedWith(compareByDescending, List<EnrichedSaleItem>>> { it.key.first }.thenByDescending { it.key.second })
+            .sortedByDescending { it.key.first * 100 + it.key.second }
             .map { (key, items) ->
                 val winner = items
                     .groupBy { it.productName.trim().lowercase() }
