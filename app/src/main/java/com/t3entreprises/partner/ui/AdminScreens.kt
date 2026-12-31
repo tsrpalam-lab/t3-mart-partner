@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -44,17 +45,20 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -68,8 +72,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -87,6 +89,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +100,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.t3entreprises.partner.data.MartGeo
+import com.t3entreprises.partner.data.DeliveryArea
 import com.t3entreprises.partner.data.PartnerOrder
 import com.t3entreprises.partner.data.PartnerStore
 import com.t3entreprises.partner.data.ProductGroup
@@ -109,9 +112,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.roundToInt
 
 private const val MAX_PHOTOS_PER_VARIANT = 5
+private val StudioIceGray = Color(0xFFEAF1F6)
 
 private fun photoSlotLabel(index: Int): String = when (index) {
     0 -> "Front"
@@ -213,6 +216,11 @@ fun AdminOrdersTab(store: PartnerStore) {
     var filterTab by remember { mutableIntStateOf(0) } // 0 = Active, 1 = Past
     var cancelTarget by remember { mutableStateOf(null as PartnerOrder?) }
     var cancelReason by remember { mutableStateOf("") }
+
+    // Back swipe from Past returns to Active orders first
+    BackHandler(enabled = filterTab != 0) {
+        filterTab = 0
+    }
 
     val filtered = store.orders.filter { o ->
         val done = o.status == "DELIVERED" || o.status == "DECLINED"
@@ -551,6 +559,15 @@ fun AdminProductsTab(store: PartnerStore) {
     var showShelf by remember { mutableStateOf(false) }
     var selectedShelfCategory by remember { mutableStateOf<String?>(null) }
 
+    // Back swipe steps cleanly: Category Products -> Shelf Grid -> Add Form
+    BackHandler(enabled = showShelf || selectedShelfCategory != null) {
+        if (selectedShelfCategory != null) {
+            selectedShelfCategory = null
+        } else {
+            showShelf = false
+        }
+    }
+
     // Add / Edit form state
     var editingProductId by remember { mutableStateOf<String?>(null) }
     var section by remember { mutableStateOf("REGULAR") } // "REGULAR" or "WHOLESALE"
@@ -639,7 +656,7 @@ fun AdminProductsTab(store: PartnerStore) {
         Toast.makeText(context, "$nextSlot photo added (${current.photoPaths.size + 1}/$MAX_PHOTOS_PER_VARIANT)!", Toast.LENGTH_SHORT).show()
     }
 
-    // Gallery picker -> ML Kit Studio white-background cutout (appends to photo strip)
+    // Gallery picker -> ML Kit Studio ice-gray cutout
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -656,7 +673,7 @@ fun AdminProductsTab(store: PartnerStore) {
         }
     }
 
-    // Camera preview -> ML Kit Studio white-background cutout (appends to photo strip)
+    // Camera preview -> ML Kit Studio ice-gray cutout
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview()
     ) { bmp ->
@@ -790,7 +807,6 @@ fun AdminProductsTab(store: PartnerStore) {
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -859,7 +875,7 @@ fun AdminProductsTab(store: PartnerStore) {
                     }
                 }
 
-                // MULTI-PHOTO STUDIO (FRONT, BACK, LABEL, SIDE, EXTRA) + AUTO-FILL + FIND ONLINE PIC
+                // MULTI-PHOTO STUDIO (SOFT ICE-GRAY #EAF1F6)
                 val primaryPhotos = variantRows.firstOrNull()?.photoPaths.orEmpty()
                 val nextSlotName = photoSlotLabel(primaryPhotos.size)
 
@@ -890,7 +906,7 @@ fun AdminProductsTab(store: PartnerStore) {
                                     color = PartnerColors.TextDark
                                 )
                                 Text(
-                                    text = "Add Front, Back, Label, Side — tap any pic to set as Front.",
+                                    text = "Soft studio gray backdrop — tap any pic to set as Front.",
                                     fontSize = 11.sp,
                                     color = PartnerColors.TextMuted
                                 )
@@ -904,83 +920,73 @@ fun AdminProductsTab(store: PartnerStore) {
                             }
                         }
 
-                        // Amazon-style horizontal photo strip
                         if (primaryPhotos.isNotEmpty()) {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 itemsIndexed(primaryPhotos) { photoIdx, photoData ->
                                     val isMain = photoIdx == 0
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(86.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(StudioIceGray)
+                                            .border(
+                                                width = if (isMain) 2.dp else 1.dp,
+                                                color = if (isMain) PartnerColors.OceanDeep else PartnerColors.Border,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable {
+                                                if (!isMain && variantRows.isNotEmpty()) {
+                                                    val list = variantRows[0].photoPaths.toMutableList()
+                                                    val picked = list.removeAt(photoIdx)
+                                                    list.add(0, picked)
+                                                    variantRows[0] = variantRows[0].copy(photoPaths = list)
+                                                    Toast.makeText(context, "Moved to Front (Main) photo", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
                                     ) {
+                                        ProductPhotoBox(photoData, Modifier.fillMaxSize())
+
                                         Box(
                                             modifier = Modifier
-                                                .size(86.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(Color.White)
-                                                .border(
-                                                    width = if (isMain) 2.dp else 1.dp,
-                                                    color = if (isMain) PartnerColors.OceanDeep else PartnerColors.Border,
-                                                    shape = RoundedCornerShape(12.dp)
-                                                )
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(PartnerColors.Danger)
                                                 .clickable {
-                                                    if (!isMain && variantRows.isNotEmpty()) {
+                                                    if (variantRows.isNotEmpty()) {
                                                         val list = variantRows[0].photoPaths.toMutableList()
-                                                        val picked = list.removeAt(photoIdx)
-                                                        list.add(0, picked)
+                                                        list.removeAt(photoIdx)
                                                         variantRows[0] = variantRows[0].copy(photoPaths = list)
-                                                        Toast.makeText(context, "Moved to Front (Main) photo", Toast.LENGTH_SHORT).show()
                                                     }
-                                                }
+                                                },
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            ProductPhotoBox(photoData, Modifier.fillMaxSize())
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Remove photo",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
 
-                                            // Remove photo (x) button
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(4.dp)
-                                                    .size(22.dp)
-                                                    .clip(CircleShape)
-                                                    .background(PartnerColors.Danger)
-                                                    .clickable {
-                                                        if (variantRows.isNotEmpty()) {
-                                                            val list = variantRows[0].photoPaths.toMutableList()
-                                                            list.removeAt(photoIdx)
-                                                            variantRows[0] = variantRows[0].copy(photoPaths = list)
-                                                        }
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Close,
-                                                    contentDescription = "Remove photo",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(14.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .fillMaxWidth()
+                                                .background(
+                                                    if (isMain) PartnerColors.OceanDeep.copy(alpha = 0.88f)
+                                                    else Color.Black.copy(alpha = 0.62f)
                                                 )
-                                            }
-
-                                            // Slot label badge (Front / Back / Label / Side / Extra)
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomCenter)
-                                                    .fillMaxWidth()
-                                                    .background(
-                                                        if (isMain) PartnerColors.OceanDeep.copy(alpha = 0.88f)
-                                                        else Color.Black.copy(alpha = 0.62f)
-                                                    )
-                                                    .padding(vertical = 2.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = photoSlotLabel(photoIdx),
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color.White
-                                                )
-                                            }
+                                                .padding(vertical = 2.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = photoSlotLabel(photoIdx),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
+                                            )
                                         }
                                     }
                                 }
@@ -991,7 +997,7 @@ fun AdminProductsTab(store: PartnerStore) {
                                     .fillMaxWidth()
                                     .height(78.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(PartnerColors.Canvas)
+                                    .background(StudioIceGray)
                                     .border(1.dp, PartnerColors.Border, RoundedCornerShape(12.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1003,7 +1009,6 @@ fun AdminProductsTab(store: PartnerStore) {
                             }
                         }
 
-                        // Add photo buttons (Camera + Gallery)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1044,7 +1049,6 @@ fun AdminProductsTab(store: PartnerStore) {
                             }
                         }
 
-                        // Auto-Fill + Find Online Pic
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1122,7 +1126,6 @@ fun AdminProductsTab(store: PartnerStore) {
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // Category Picker + Create Category button
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1152,9 +1155,7 @@ fun AdminProductsTab(store: PartnerStore) {
                             }
                         }
 
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(allCategories) { cat ->
                                 val isSelected = selectedCategory == cat
                                 Row(
@@ -1226,7 +1227,7 @@ fun AdminProductsTab(store: PartnerStore) {
                     }
                 }
 
-                // VARIANTS (PACK SIZES, PRICE, STOCK)
+                // VARIANTS
                 variantRows.forEachIndexed { index, row ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1333,13 +1334,18 @@ fun AdminProductsTab(store: PartnerStore) {
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        ProductPhotoBox(
-                                            row.mainPhoto.ifBlank { primaryPhotos.firstOrNull().orEmpty() },
-                                            Modifier
+                                        Box(
+                                            modifier = Modifier
                                                 .size(40.dp)
                                                 .clip(RoundedCornerShape(8.dp))
+                                                .background(StudioIceGray)
                                                 .border(1.dp, PartnerColors.Border, RoundedCornerShape(8.dp))
-                                        )
+                                        ) {
+                                            ProductPhotoBox(
+                                                row.mainPhoto.ifBlank { primaryPhotos.firstOrNull().orEmpty() },
+                                                Modifier.fillMaxSize()
+                                            )
+                                        }
                                         Text(
                                             text = "${varPhotos.size}/$MAX_PHOTOS_PER_VARIANT pics",
                                             fontSize = 11.sp,
@@ -1370,7 +1376,7 @@ fun AdminProductsTab(store: PartnerStore) {
                                                     modifier = Modifier
                                                         .size(48.dp)
                                                         .clip(RoundedCornerShape(8.dp))
-                                                        .background(Color.White)
+                                                        .background(StudioIceGray)
                                                         .border(1.dp, PartnerColors.Border, RoundedCornerShape(8.dp))
                                                 ) {
                                                     ProductPhotoBox(pData, Modifier.fillMaxSize())
@@ -1421,7 +1427,6 @@ fun AdminProductsTab(store: PartnerStore) {
                     Text("Add Another Pack / Variant", fontWeight = FontWeight.Bold)
                 }
 
-                // SAVE BUTTON
                 Button(
                     onClick = {
                         val cleanName = productName.trim()
@@ -1485,11 +1490,10 @@ fun AdminProductsTab(store: PartnerStore) {
                     )
                 }
 
-                // Bottom breathing room above floating Shelf bar
                 Spacer(Modifier.height(78.dp))
             }
 
-            // BOTTOM SHELF BAR (Tapping opens Category Shelf)
+            // BOTTOM SHELF BAR
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1560,7 +1564,6 @@ fun AdminProductsTab(store: PartnerStore) {
         }
     }
 
-    // CREATE NEW CATEGORY DIALOG
     if (showCreateCategoryDialog) {
         AlertDialog(
             onDismissRequest = { showCreateCategoryDialog = false },
@@ -1613,13 +1616,12 @@ private fun ProductShelfScreen(
     onEditProduct: (ProductGroup) -> Unit
 ) {
     val context = LocalContext.current
-    var sectionFilter by remember { mutableStateOf("BOTH") } // "BOTH", "REGULAR", "WHOLESALE"
+    var sectionFilter by remember { mutableStateOf("BOTH") }
     var searchQuery by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<ProductGroup?>(null) }
     var stockTarget by remember { mutableStateOf<QuickStockTarget?>(null) }
 
     val categories = store.allCategories(PRESET_MART_CATEGORIES)
-
     val sectionMatchedProducts = store.products.filter { p ->
         when (sectionFilter) {
             "REGULAR" -> !p.section.equals("WHOLESALE", ignoreCase = true)
@@ -1633,7 +1635,6 @@ private fun ProductShelfScreen(
             .fillMaxSize()
             .background(PartnerColors.Canvas)
     ) {
-        // Top Shelf Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1693,7 +1694,6 @@ private fun ProductShelfScreen(
             }
         }
 
-        // Section Filter (Regular / Wholesale) + Search
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1705,24 +1705,9 @@ private fun ProductShelfScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AdminFilterPill(
-                    label = "Both Types",
-                    selected = sectionFilter == "BOTH",
-                    onClick = { sectionFilter = "BOTH" },
-                    modifier = Modifier.weight(1f)
-                )
-                AdminFilterPill(
-                    label = "Regular",
-                    selected = sectionFilter == "REGULAR",
-                    onClick = { sectionFilter = "REGULAR" },
-                    modifier = Modifier.weight(1f)
-                )
-                AdminFilterPill(
-                    label = "Wholesale",
-                    selected = sectionFilter == "WHOLESALE",
-                    onClick = { sectionFilter = "WHOLESALE" },
-                    modifier = Modifier.weight(1f)
-                )
+                AdminFilterPill("Both Types", sectionFilter == "BOTH", { sectionFilter = "BOTH" }, Modifier.weight(1f))
+                AdminFilterPill("Regular", sectionFilter == "REGULAR", { sectionFilter = "REGULAR" }, Modifier.weight(1f))
+                AdminFilterPill("Wholesale", sectionFilter == "WHOLESALE", { sectionFilter = "WHOLESALE" }, Modifier.weight(1f))
             }
             OutlinedTextField(
                 value = searchQuery,
@@ -1733,9 +1718,7 @@ private fun ProductShelfScreen(
                         fontSize = 13.sp
                     )
                 },
-                leadingIcon = {
-                    Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 trailingIcon = {
                     if (searchQuery.isNotBlank()) {
                         IconButton(onClick = { searchQuery = "" }) {
@@ -1753,7 +1736,6 @@ private fun ProductShelfScreen(
         val q = searchQuery.trim().lowercase()
 
         if (selectedCategory == null) {
-            // CATEGORY FOLDERS GRID (strictly NO "All" category)
             val filteredCategories = categories.filter { cat ->
                 if (q.isBlank()) true
                 else {
@@ -1766,10 +1748,7 @@ private fun ProductShelfScreen(
             }
 
             if (filteredCategories.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("No matching categories found.", color = PartnerColors.TextMuted, fontSize = 14.sp)
                 }
             } else {
@@ -1781,9 +1760,7 @@ private fun ProductShelfScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(filteredCategories, key = { it }) { cat ->
-                        val catProducts = sectionMatchedProducts.filter {
-                            it.category.equals(cat, ignoreCase = true)
-                        }
+                        val catProducts = sectionMatchedProducts.filter { it.category.equals(cat, ignoreCase = true) }
                         val liveCount = catProducts.count { it.isLiveOnStore }
                         val outOfStockCount = catProducts.count { p ->
                             p.variants.isNotEmpty() && p.variants.all { it.stock <= 0 }
@@ -1810,7 +1787,7 @@ private fun ProductShelfScreen(
                                         modifier = Modifier
                                             .size(38.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(PartnerColors.OceanLight),
+                                            .background(StudioIceGray),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         CategoryLineIcon(cat, 22.dp, PartnerColors.OceanDeep)
@@ -1840,11 +1817,8 @@ private fun ProductShelfScreen(
                                 )
 
                                 Text(
-                                    text = if (catProducts.isEmpty()) {
-                                        "Empty shelf"
-                                    } else {
-                                        "$liveCount live${if (outOfStockCount > 0) " • $outOfStockCount out" else ""}"
-                                    },
+                                    text = if (catProducts.isEmpty()) "Empty shelf"
+                                    else "$liveCount live${if (outOfStockCount > 0) " • $outOfStockCount out" else ""}",
                                     fontSize = 11.sp,
                                     color = if (outOfStockCount > 0) PartnerColors.Danger else PartnerColors.TextMuted
                                 )
@@ -1854,17 +1828,13 @@ private fun ProductShelfScreen(
                 }
             }
         } else {
-            // PRODUCTS INSIDE SELECTED CATEGORY
             val catItems = sectionMatchedProducts.filter { p ->
                 p.category.equals(selectedCategory, ignoreCase = true) &&
                     (q.isBlank() || p.name.lowercase().contains(q) || p.brand.lowercase().contains(q))
             }
 
             if (catItems.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1895,9 +1865,7 @@ private fun ProductShelfScreen(
                         ShelfProductCard(
                             product = product,
                             onEdit = { onEditProduct(product) },
-                            onToggleLive = { newLive ->
-                                store.toggleProductLive(product.id, newLive)
-                            },
+                            onToggleLive = { newLive -> store.toggleProductLive(product.id, newLive) },
                             onDelete = { deleteTarget = product },
                             onQuickDeltaStock = { variant, delta ->
                                 store.updateVariantStock(product, variant.id, variant.stock + delta)
@@ -1912,7 +1880,6 @@ private fun ProductShelfScreen(
         }
     }
 
-    // QUICK STOCK EDITOR DIALOG (ADD +100 OR SET EXACT 102)
     stockTarget?.let { target ->
         QuickStockDialog(
             product = target.product,
@@ -1930,14 +1897,11 @@ private fun ProductShelfScreen(
         )
     }
 
-    // DELETE CONFIRMATION DIALOG
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Delete Product?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text("Remove \"${target.name}\" from your Shelf and Customer Store?")
-            },
+            text = { Text("Remove \"${target.name}\" from your Shelf and Customer Store?") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -1951,9 +1915,7 @@ private fun ProductShelfScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
             }
         )
     }
@@ -1996,7 +1958,7 @@ private fun ShelfProductCard(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White)
+                        .background(StudioIceGray)
                         .border(1.dp, PartnerColors.Border, RoundedCornerShape(10.dp))
                 ) {
                     ProductPhotoBox(thumb, Modifier.fillMaxSize())
@@ -2032,11 +1994,7 @@ private fun ShelfProductCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     if (product.brand.isNotBlank()) {
-                        Text(
-                            text = product.brand,
-                            fontSize = 12.sp,
-                            color = PartnerColors.TextMuted
-                        )
+                        Text(text = product.brand, fontSize = 12.sp, color = PartnerColors.TextMuted)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PartnerStatusBadge(
@@ -2092,7 +2050,6 @@ private fun ShelfProductCard(
                                 )
                             }
 
-                            // Quick - / Tappable Stock Editor / + controls
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2106,20 +2063,13 @@ private fun ShelfProductCard(
                                         .clickable { onQuickDeltaStock(v, -1) },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        Icons.Filled.Remove,
-                                        contentDescription = "Decrease stock",
-                                        tint = PartnerColors.TextDark,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    Icon(Icons.Filled.Remove, contentDescription = "Decrease stock", tint = PartnerColors.TextDark, modifier = Modifier.size(16.dp))
                                 }
 
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (v.stock <= 0) PartnerColors.DangerLight else PartnerColors.OceanLight
-                                        )
+                                        .background(if (v.stock <= 0) PartnerColors.DangerLight else PartnerColors.OceanLight)
                                         .border(
                                             1.dp,
                                             if (v.stock <= 0) PartnerColors.Danger else PartnerColors.OceanDeep.copy(alpha = 0.35f),
@@ -2152,12 +2102,7 @@ private fun ShelfProductCard(
                                         .clickable { onQuickDeltaStock(v, +1) },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        Icons.Filled.Add,
-                                        contentDescription = "Increase stock",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    Icon(Icons.Filled.Add, contentDescription = "Increase stock", tint = Color.White, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -2200,7 +2145,6 @@ private fun QuickStockDialog(
     onDismiss: () -> Unit,
     onConfirmNewStock: (Int) -> Unit
 ) {
-    // 0 = Add Incoming (+), 1 = Set Exact Total (=)
     var mode by remember { mutableIntStateOf(0) }
     var inputText by remember { mutableStateOf("") }
 
@@ -2231,58 +2175,32 @@ private fun QuickStockDialog(
                     fontWeight = FontWeight.Bold,
                     color = PartnerColors.OceanDeep
                 )
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    AdminFilterPill(
-                        label = "Add Stock (+)",
-                        selected = mode == 0,
-                        onClick = {
-                            mode = 0
-                            inputText = ""
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    AdminFilterPill(
-                        label = "Set Exact (=)",
-                        selected = mode == 1,
-                        onClick = {
-                            mode = 1
-                            inputText = variant.stock.toString()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                    AdminFilterPill("Add Stock (+)", mode == 0, { mode = 0; inputText = "" }, Modifier.weight(1f))
+                    AdminFilterPill("Set Exact (=)", mode == 1, { mode = 1; inputText = variant.stock.toString() }, Modifier.weight(1f))
                 }
-
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { raw -> inputText = raw.filter { it.isDigit() } },
-                    label = {
-                        Text(if (mode == 0) "New Cartons / Units Arrived" else "Exact New Stock Total")
-                    },
-                    placeholder = {
-                        Text(if (mode == 0) "e.g. 100" else "e.g. 102")
-                    },
+                    label = { Text(if (mode == 0) "New Cartons / Units Arrived" else "Exact New Stock Total") },
+                    placeholder = { Text(if (mode == 0) "e.g. 100" else "e.g. 102") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(PartnerColors.OceanLight)
+                        .background(StudioIceGray)
                         .padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
                     Text(
-                        text = if (mode == 0 && typed != null) {
-                            "${variant.stock} + $typed = $previewStock in stock"
-                        } else {
-                            "Final stock will be: $previewStock"
-                        },
+                        text = if (mode == 0 && typed != null) "${variant.stock} + $typed = $previewStock in stock"
+                        else "Final stock will be: $previewStock",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = PartnerColors.OceanDeep
@@ -2300,20 +2218,22 @@ private fun QuickStockDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
+            TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
 }
 
 // ============================================================
-// TAB 4: SHOP REACH & SETTINGS (+ FREE GEMINI AI KEY)
+// TAB 4: REDESIGNED REACH TAB (PROFILE + NAMED AREAS + SHOP + AI KEY)
 // ============================================================
 @Composable
-fun AdminSettingsTab(store: PartnerStore) {
+fun AdminSettingsTab(
+    store: PartnerStore,
+    onLogout: () -> Unit = { store.logout() }
+) {
     val context = LocalContext.current
     val s = store.settings
+    val session = store.session
 
     var shopName by remember(s.shopName) { mutableStateOf(s.shopName) }
     var upiId by remember(s.upiId) { mutableStateOf(s.upiId) }
@@ -2321,11 +2241,20 @@ fun AdminSettingsTab(store: PartnerStore) {
     var locationLabel by remember(s.storeLocationLabel) { mutableStateOf(s.storeLocationLabel) }
     var centerLat by remember(s.centerLat) { mutableDoubleStateOf(s.centerLat) }
     var centerLng by remember(s.centerLng) { mutableDoubleStateOf(s.centerLng) }
-    var radiusKm by remember(s.deliveryRadiusKm) { mutableDoubleStateOf(s.deliveryRadiusKm) }
 
-    // Free Gemini API key stored privately on this phone only
+    // Delivery area dialog
+    var showAreaDialog by remember { mutableStateOf(false) }
+    var editingArea by remember { mutableStateOf<DeliveryArea?>(null) }
+    var areaNameInput by remember { mutableStateOf("") }
+    var areaFeeInput by remember { mutableStateOf("20") }
+
+    // Sign out confirmation dialog
+    var showLogoutDialog by remember { mutableStateOf(false) }
+
+    // Compact Gemini AI key card
     var geminiKey by remember { mutableStateOf(GeminiProductHelper.getApiKey(context)) }
     var showKeyText by remember { mutableStateOf(false) }
+    var expandAiCard by remember { mutableStateOf(geminiKey.isBlank()) }
 
     val locPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -2337,12 +2266,21 @@ fun AdminSettingsTab(store: PartnerStore) {
             if (pos != null) {
                 centerLat = pos.first
                 centerLng = pos.second
-                Toast.makeText(context, "GPS updated! Tap Save Shop Settings.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "GPS updated! Tap Save Shop Details.", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, "Turn on GPS and try again.", Toast.LENGTH_SHORT).show()
             }
         }
     }
+
+    val ownerName = session?.name?.ifBlank { "Store Owner" } ?: "Store Owner"
+    val ownerPhone = session?.phone.orEmpty()
+    val initials = ownerName
+        .split(" ")
+        .filter { it.isNotBlank() }
+        .take(2)
+        .joinToString("") { it.first().uppercase() }
+        .ifBlank { "T3" }
 
     Column(
         modifier = Modifier
@@ -2352,10 +2290,105 @@ fun AdminSettingsTab(store: PartnerStore) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // SHOP & DELIVERY REACH CARD
+        // 1. OWNER PROFILE HERO CARD + SIGN OUT
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(PartnerColors.OceanDeep, Color(0xFF15698F))
+                    )
+                )
+                .padding(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .border(2.dp, PartnerColors.YellowCta, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = initials,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = ownerName,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (ownerPhone.isNotBlank()) {
+                            Text(
+                                text = "+91 $ownerPhone",
+                                fontSize = 13.sp,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+                        Text(
+                            text = "Owner • ${s.shopName}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PartnerColors.YellowCta
+                        )
+                    }
+                }
+
+                // Quick store stats strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .padding(vertical = 10.dp, horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                        Text("${store.products.size}", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                        Text("Products", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                        Text("${s.deliveryAreas.count { it.active }}", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                        Text("Live Areas", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                        Text("${store.activePendingOrderCount()}", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = PartnerColors.YellowCta)
+                        Text("Pending", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { showLogoutDialog = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                ) {
+                    Icon(Icons.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Sign Out", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // 2. NAMED DELIVERY AREAS CARD (PALIN, SAKTI, DUI...)
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
             border = BorderStroke(1.dp, PartnerColors.Border)
         ) {
@@ -2363,12 +2396,153 @@ fun AdminSettingsTab(store: PartnerStore) {
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Shop & Delivery Reach",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = PartnerColors.TextDark
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Delivery Areas",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = PartnerColors.TextDark
+                        )
+                        Text(
+                            text = "Customers can order only from areas turned ON below.",
+                            fontSize = 11.sp,
+                            color = PartnerColors.TextMuted
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            editingArea = null
+                            areaNameInput = ""
+                            areaFeeInput = "20"
+                            showAreaDialog = true
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.OceanDeep),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Add Area", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+
+                if (s.deliveryAreas.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(StudioIceGray)
+                            .padding(14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No areas added yet. Tap + Add Area (e.g. Palin, Sakti, Dui).",
+                            fontSize = 12.sp,
+                            color = PartnerColors.TextMuted
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        s.deliveryAreas.forEach { area ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (area.active) StudioIceGray else PartnerColors.Canvas)
+                                    .border(1.dp, PartnerColors.Border, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        editingArea = area
+                                        areaNameInput = area.name
+                                        areaFeeInput = area.fee.toString()
+                                        showAreaDialog = true
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.LocationOn,
+                                        contentDescription = null,
+                                        tint = if (area.active) PartnerColors.OceanDeep else PartnerColors.TextSubtle,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = area.name,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (area.active) PartnerColors.TextDark else PartnerColors.TextMuted
+                                        )
+                                        Text(
+                                            text = "Delivery Fee: ₹${area.fee}${if (!area.active) " • Paused" else ""}",
+                                            fontSize = 11.sp,
+                                            color = PartnerColors.TextMuted
+                                        )
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Switch(
+                                        checked = area.active,
+                                        onCheckedChange = { store.toggleDeliveryArea(area.id, it) },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = PartnerColors.OceanDeep
+                                        )
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            store.removeDeliveryArea(area.id)
+                                            Toast.makeText(context, "Removed ${area.name}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = "Remove area",
+                                            tint = PartnerColors.Danger,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. SHOP & PAYMENT DETAILS CARD
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+            border = BorderStroke(1.dp, PartnerColors.Border)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Storefront, contentDescription = null, tint = PartnerColors.OceanDeep, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "Shop & Payment Details",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = PartnerColors.TextDark
+                    )
+                }
 
                 OutlinedTextField(
                     value = shopName,
@@ -2387,7 +2561,7 @@ fun AdminSettingsTab(store: PartnerStore) {
                 OutlinedTextField(
                     value = feePerKmText,
                     onValueChange = { feePerKmText = it.filter { c -> c.isDigit() } },
-                    label = { Text("Delivery Rate (₹ per km)") },
+                    label = { Text("Fallback Fee (₹ per km)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -2395,7 +2569,7 @@ fun AdminSettingsTab(store: PartnerStore) {
                 OutlinedTextField(
                     value = locationLabel,
                     onValueChange = { locationLabel = it },
-                    label = { Text("Store Location Label") },
+                    label = { Text("Store Address Label") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -2443,24 +2617,6 @@ fun AdminSettingsTab(store: PartnerStore) {
                     }
                 }
 
-                Column {
-                    Text(
-                        text = "Delivery Radius: ${radiusKm.roundToInt()} km",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = PartnerColors.OceanDeep
-                    )
-                    Slider(
-                        value = radiusKm.toFloat().coerceIn(1f, 30f),
-                        onValueChange = { radiusKm = it.roundToInt().toDouble() },
-                        valueRange = 1f..30f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = PartnerColors.OceanDeep,
-                            activeTrackColor = PartnerColors.OceanDeep
-                        )
-                    )
-                }
-
                 Button(
                     onClick = {
                         val rate = (feePerKmText.toIntOrNull() ?: 20).coerceAtLeast(1)
@@ -2472,18 +2628,17 @@ fun AdminSettingsTab(store: PartnerStore) {
                                 feePerKm = rate,
                                 storeLocationLabel = locationLabel.trim().ifBlank { "T3 Entreprises Mart, Palin H.Q." },
                                 centerLat = centerLat,
-                                centerLng = centerLng,
-                                deliveryRadiusKm = radiusKm
+                                centerLng = centerLng
                             )
                         )
-                        Toast.makeText(context, "Shop settings saved!", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Shop details saved!", Toast.LENGTH_SHORT).show()
                     },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.YellowCta)
                 ) {
                     Text(
-                        text = "Save Shop Settings",
+                        text = "Save Shop Details",
                         fontWeight = FontWeight.ExtraBold,
                         color = PartnerColors.TextDark
                     )
@@ -2491,10 +2646,11 @@ fun AdminSettingsTab(store: PartnerStore) {
             }
         }
 
-        // FREE GEMINI AI AUTO-FILL KEY CARD
+        // 4. COMPACT FREE GEMINI AI AUTO-FILL KEY CARD
+        val keyIsSet = geminiKey.trim().isNotBlank()
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
             border = BorderStroke(1.dp, PartnerColors.Border)
         ) {
@@ -2503,87 +2659,180 @@ fun AdminSettingsTab(store: PartnerStore) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expandAiCard = !expandAiCard },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = PartnerColors.PaidBlue,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "Free AI Auto-Fill Key (Gemini)",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = PartnerColors.TextDark
-                    )
-                }
-                Text(
-                    text = "Lets the Add Product tab read product photos and auto-fill Name, Brand, Pack Size, Category & Description for ₹0. Saved privately on this phone only.",
-                    fontSize = 12.sp,
-                    color = PartnerColors.TextMuted
-                )
-
-                OutlinedTextField(
-                    value = geminiKey,
-                    onValueChange = { geminiKey = it },
-                    label = { Text("Google AI Studio API Key") },
-                    placeholder = { Text("AIza...") },
-                    leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    trailingIcon = {
-                        IconButton(onClick = { showKeyText = !showKeyText }) {
-                            Icon(
-                                imageVector = if (showKeyText) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = "Toggle key visibility"
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = PartnerColors.PaidBlue, modifier = Modifier.size(20.dp))
+                        Column {
+                            Text(
+                                text = "Free AI Auto-Fill Key",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = PartnerColors.TextDark
+                            )
+                            Text(
+                                text = if (keyIsSet) "Connected on this phone" else "Tap to add free Google AI Studio key",
+                                fontSize = 11.sp,
+                                color = PartnerColors.TextMuted
                             )
                         }
-                    },
-                    visualTransformation = if (showKeyText) VisualTransformation.None else PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            GeminiProductHelper.saveApiKey(context, geminiKey)
-                            Toast.makeText(
-                                context,
-                                if (geminiKey.trim().isNotBlank()) "AI key saved on this phone!" else "AI key cleared",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.OceanDeep)
-                    ) {
-                        Text("Save AI Key", fontWeight = FontWeight.Bold, color = Color.White)
                     }
-                    OutlinedButton(
-                        onClick = {
-                            try {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))
+                    PartnerStatusBadge(
+                        if (keyIsSet) "SAVED" else "NOT SET",
+                        if (keyIsSet) PartnerColors.PaidBlueLight else PartnerColors.AmberLight,
+                        if (keyIsSet) PartnerColors.PaidBlue else PartnerColors.Amber
+                    )
+                }
+
+                if (expandAiCard) {
+                    OutlinedTextField(
+                        value = geminiKey,
+                        onValueChange = { geminiKey = it },
+                        label = { Text("Google AI Studio API Key") },
+                        placeholder = { Text("AIza...") },
+                        leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            IconButton(onClick = { showKeyText = !showKeyText }) {
+                                Icon(
+                                    imageVector = if (showKeyText) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = "Toggle key visibility"
                                 )
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "Open aistudio.google.com/apikey in browser", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp)
+                        visualTransformation = if (showKeyText) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Get Free Key", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Button(
+                            onClick = {
+                                GeminiProductHelper.saveApiKey(context, geminiKey)
+                                Toast.makeText(
+                                    context,
+                                    if (geminiKey.trim().isNotBlank()) "AI key saved on this phone!" else "AI key cleared",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (geminiKey.trim().isNotBlank()) expandAiCard = false
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.OceanDeep)
+                        ) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Save Key", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))
+                                    )
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "Open aistudio.google.com/apikey in browser", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Get Free Key", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+
+    // ADD / EDIT DELIVERY AREA DIALOG
+    if (showAreaDialog) {
+        AlertDialog(
+            onDismissRequest = { showAreaDialog = false },
+            title = {
+                Text(
+                    if (editingArea == null) "Add Delivery Area" else "Edit Delivery Area",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = areaNameInput,
+                        onValueChange = { areaNameInput = it },
+                        label = { Text("Area / Village / Town Name") },
+                        placeholder = { Text("e.g. Palin, Sakti, Dui") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = areaFeeInput,
+                        onValueChange = { areaFeeInput = it.filter { c -> c.isDigit() } },
+                        label = { Text("Delivery Fee (₹)") },
+                        placeholder = { Text("e.g. 20, 40, 50") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val fee = (areaFeeInput.toIntOrNull() ?: 20).coerceAtLeast(0)
+                        val msg = store.addOrUpdateDeliveryArea(
+                            name = areaNameInput,
+                            fee = fee,
+                            existingId = editingArea?.id
+                        )
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        if (areaNameInput.trim().isNotBlank()) showAreaDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.OceanDeep)
+                ) {
+                    Text("Save Area", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAreaDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // SIGN OUT CONFIRMATION DIALOG
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            title = { Text("Sign Out?", fontWeight = FontWeight.Bold) },
+            text = { Text("Are you sure you want to sign out of ${s.shopName}?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutDialog = false
+                        onLogout()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.Danger)
+                ) {
+                    Text("Sign Out", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }
