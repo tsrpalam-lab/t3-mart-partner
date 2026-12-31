@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import java.util.UUID
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -48,6 +49,13 @@ data class AdminConfig(
     val pin: String = ""
 )
 
+data class DeliveryArea(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val fee: Int = 20,
+    val active: Boolean = true
+)
+
 data class ShopSettings(
     val shopName: String = "T3 Entreprises Mart",
     val upiId: String = "t3entreprises@upi",
@@ -57,7 +65,8 @@ data class ShopSettings(
     val centerLat: Double = MartGeo.PALIN_HQ_LAT,
     val centerLng: Double = MartGeo.PALIN_HQ_LNG,
     val deliveryRadiusKm: Double = 10.0,
-    val customCategories: List<String> = emptyList()
+    val customCategories: List<String> = emptyList(),
+    val deliveryAreas: List<DeliveryArea> = emptyList()
 )
 
 data class ProductVariant(
@@ -205,6 +214,105 @@ class PartnerStore(context: Context) {
         return "Category \"$clean\" ready"
     }
 
+    // ---- Named Delivery Areas (Palin, Sakti, Dui, etc.) ----
+    private fun saveDeliveryAreasToCloud(list: List<DeliveryArea>) {
+        settings = settings.copy(deliveryAreas = list)
+        val areaMaps = list.map { a ->
+            hashMapOf<String, Any>(
+                "id" to a.id,
+                "name" to a.name,
+                "fee" to a.fee,
+                "active" to a.active
+            )
+        }
+        db.collection("settings").document("shop")
+            .set(hashMapOf("deliveryAreas" to areaMaps), SetOptions.merge())
+    }
+
+    fun addOrUpdateDeliveryArea(name: String, fee: Int, existingId: String? = null): String {
+        val clean = name.trim()
+        if (clean.isBlank()) return "Enter an area name (e.g. Palin, Sakti, Dui)"
+        val safeFee = fee.coerceAtLeast(0)
+        val current = settings.deliveryAreas.toMutableList()
+        val matchIdx = if (existingId != null) {
+            current.indexOfFirst { it.id == existingId }
+        } else {
+            current.indexOfFirst { it.name.equals(clean, ignoreCase = true) }
+        }
+        if (matchIdx >= 0) {
+            val old = current[matchIdx]
+            current[matchIdx] = old.copy(name = clean, fee = safeFee)
+            saveDeliveryAreasToCloud(current)
+            return "Updated \"$clean\" (₹$safeFee)"
+        } else {
+            current.add(
+                DeliveryArea(
+                    id = "area_${UUID.randomUUID().toString().take(8)}",
+                    name = clean,
+                    fee = safeFee,
+                    active = true
+                )
+            )
+            saveDeliveryAreasToCloud(current)
+            return "Added \"$clean\" (₹$safeFee)"
+        }
+    }
+
+    fun toggleDeliveryArea(areaId: String, active: Boolean) {
+        val updated = settings.deliveryAreas.map { a ->
+            if (a.id == areaId) a.copy(active = active) else a
+        }
+        saveDeliveryAreasToCloud(updated)
+    }
+
+    fun removeDeliveryArea(areaId: String) {
+        val updated = settings.deliveryAreas.filterNot { it.id == areaId }
+        saveDeliveryAreasToCloud(updated)
+    }
+
+    // ---- Delete Test Sales / Daily Records ----
+    fun deleteOrder(orderId: String) {
+        orders = orders.filterNot { it.id == orderId }
+        db.collection("orders").document(orderId).delete()
+    }
+
+    fun deletePosSale(saleId: String) {
+        posSales = posSales.filterNot { it.id == saleId }
+        db.collection("pos_sales").document(saleId).delete()
+    }
+
+    fun deleteDailyRecords(
+        dayStartMillis: Long,
+        dayEndMillis: Long,
+        deleteOnline: Boolean,
+        deleteCounter: Boolean
+    ): Pair<Int, Int> {
+        var deletedOnlineCount = 0
+        var deletedCounterCount = 0
+
+        if (deleteOnline) {
+            val toDeleteOrders = orders.filter { it.createdAt in dayStartMillis..dayEndMillis }
+            deletedOnlineCount = toDeleteOrders.size
+            val ids = toDeleteOrders.map { it.id }.toSet()
+            orders = orders.filterNot { it.id in ids }
+            toDeleteOrders.forEach { o ->
+                db.collection("orders").document(o.id).delete()
+            }
+        }
+
+        if (deleteCounter) {
+            val toDeleteSales = posSales.filter { it.timestampMillis in dayStartMillis..dayEndMillis }
+            deletedCounterCount = toDeleteSales.size
+            val ids = toDeleteSales.map { it.id }.toSet()
+            posSales = posSales.filterNot { it.id in ids }
+            toDeleteSales.forEach { s ->
+                db.collection("pos_sales").document(s.id).delete()
+            }
+        }
+
+        return deletedOnlineCount to deletedCounterCount
+    }
+
     fun updateVariantStock(product: ProductGroup, variantId: String, newStock: Int) {
         val safeStock = newStock.coerceAtLeast(0)
         val updatedVariants = product.variants.map { v ->
@@ -266,6 +374,20 @@ class PartnerStore(context: Context) {
                     val perKm = (snap.getLong("feePerKm") ?: 20L).toInt().coerceAtLeast(1)
                     val rawCats = snap.get("customCategories") as? List<*> ?: emptyList<Any>()
                     val customCats = rawCats.mapNotNull { it?.toString()?.trim() }.filter { it.isNotBlank() }
+
+                    val rawAreas = snap.get("deliveryAreas") as? List<*> ?: emptyList<Any>()
+                    val parsedAreas = rawAreas.mapNotNull { entry ->
+                        val m = entry as? Map<*, *> ?: return@mapNotNull null
+                        val areaName = m["name"]?.toString()?.trim().orEmpty()
+                        if (areaName.isBlank()) return@mapNotNull null
+                        DeliveryArea(
+                            id = m["id"]?.toString().orEmpty().ifBlank { "area_${areaName.lowercase()}" },
+                            name = areaName,
+                            fee = (m["fee"] as? Number)?.toInt() ?: perKm,
+                            active = m["active"] as? Boolean ?: true
+                        )
+                    }
+
                     settings = ShopSettings(
                         shopName = snap.getString("shopName").orEmpty().ifBlank { "T3 Entreprises Mart" },
                         upiId = snap.getString("upiId").orEmpty().ifBlank { "t3entreprises@upi" },
@@ -276,7 +398,8 @@ class PartnerStore(context: Context) {
                         centerLat = snap.getDouble("centerLat") ?: MartGeo.PALIN_HQ_LAT,
                         centerLng = snap.getDouble("centerLng") ?: MartGeo.PALIN_HQ_LNG,
                         deliveryRadiusKm = snap.getDouble("deliveryRadiusKm") ?: 10.0,
-                        customCategories = customCats
+                        customCategories = customCats,
+                        deliveryAreas = parsedAreas
                     )
                 }
             }
@@ -638,6 +761,14 @@ class PartnerStore(context: Context) {
     }
 
     fun updateSettings(newSettings: ShopSettings) {
+        val areaMaps = newSettings.deliveryAreas.map { a ->
+            hashMapOf<String, Any>(
+                "id" to a.id,
+                "name" to a.name,
+                "fee" to a.fee,
+                "active" to a.active
+            )
+        }
         val data = hashMapOf<String, Any>(
             "shopName" to newSettings.shopName,
             "upiId" to newSettings.upiId,
@@ -647,7 +778,8 @@ class PartnerStore(context: Context) {
             "centerLat" to newSettings.centerLat,
             "centerLng" to newSettings.centerLng,
             "deliveryRadiusKm" to newSettings.deliveryRadiusKm,
-            "customCategories" to newSettings.customCategories
+            "customCategories" to newSettings.customCategories,
+            "deliveryAreas" to areaMaps
         )
         db.collection("settings").document("shop").set(data, SetOptions.merge())
     }
