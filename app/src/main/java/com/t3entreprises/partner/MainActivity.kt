@@ -30,7 +30,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
@@ -111,7 +110,7 @@ private fun PartnerAppRoot() {
             (context as? Activity)?.finish()
         } else {
             lastBackPressMs = now
-            Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Swipe back again to exit", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -119,7 +118,7 @@ private fun PartnerAppRoot() {
     if (activeSession == null) {
         AdminLoginScreen(store = store)
     } else {
-        AdminShell(store = store, adminName = activeSession.name)
+        AdminShell(store = store)
     }
 }
 
@@ -249,13 +248,15 @@ private fun AdminLoginScreen(store: PartnerStore) {
 }
 
 @Composable
-private fun AdminShell(
-    store: PartnerStore,
-    adminName: String
-) {
+private fun AdminShell(store: PartnerStore) {
     val context = LocalContext.current
     var tabIndex by remember { mutableIntStateOf(0) }
     val pendingOrders = store.activePendingOrderCount()
+
+    // Swiping back on Products / Records / Reach goes back to Orders first
+    BackHandler(enabled = tabIndex != 0) {
+        tabIndex = 0
+    }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -289,14 +290,15 @@ private fun AdminShell(
         topBar = {
             PartnerTopHeader(
                 title = store.settings.shopName,
-                subtitle = "Admin • $adminName",
+                subtitle = when (tabIndex) {
+                    0 -> "Live Orders"
+                    1 -> "Add & Manage Products"
+                    2 -> "Sales & Records"
+                    else -> "Profile, Delivery Areas & Settings"
+                },
                 onTestChime = {
                     OrderAlertService.playNewOrderChime()
                     Toast.makeText(context, "Order alert chime active", Toast.LENGTH_SHORT).show()
-                },
-                onLogout = {
-                    OrderAlertService.stop(context)
-                    store.logout()
                 }
             )
         },
@@ -360,7 +362,7 @@ private fun AdminShell(
                 NavigationBarItem(
                     selected = tabIndex == 3,
                     onClick = { tabIndex = 3 },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = "Reach") },
                     label = { Text("Reach", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = PartnerColors.OceanDeep,
@@ -380,7 +382,13 @@ private fun AdminShell(
                 0 -> AdminOrdersTab(store)
                 1 -> AdminProductsTab(store)
                 2 -> AdminRecordsTab(store)
-                else -> AdminSettingsTab(store)
+                else -> AdminSettingsTab(
+                    store = store,
+                    onLogout = {
+                        OrderAlertService.stop(context)
+                        store.logout()
+                    }
+                )
             }
         }
     }
@@ -390,8 +398,7 @@ private fun AdminShell(
 private fun PartnerTopHeader(
     title: String,
     subtitle: String,
-    onTestChime: () -> Unit,
-    onLogout: () -> Unit
+    onTestChime: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -416,21 +423,12 @@ private fun PartnerTopHeader(
                 color = PartnerColors.TextDark
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onTestChime) {
-                Icon(
-                    imageVector = Icons.Default.NotificationsActive,
-                    contentDescription = "Test Order Alert Sound",
-                    tint = PartnerColors.OceanDeep
-                )
-            }
-            IconButton(onClick = onLogout) {
-                Icon(
-                    imageVector = Icons.Default.Logout,
-                    contentDescription = "Sign Out",
-                    tint = PartnerColors.OceanDeep
-                )
-            }
+        IconButton(onClick = onTestChime) {
+            Icon(
+                imageVector = Icons.Default.NotificationsActive,
+                contentDescription = "Test Order Alert Sound",
+                tint = PartnerColors.OceanDeep
+            )
         }
     }
 }
