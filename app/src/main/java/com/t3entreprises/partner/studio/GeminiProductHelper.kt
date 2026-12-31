@@ -25,10 +25,11 @@ object GeminiProductHelper {
     private const val PREFS_NAME = "t3_partner_ai_prefs"
     private const val KEY_API = "gemini_api_key"
 
+    // Active free-tier multimodal models (replacing shut-down 2.0 & deprecated 2.5)
     private val MODEL_CANDIDATES = listOf(
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash"
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-latest"
     )
 
     fun getApiKey(context: Context): String {
@@ -55,7 +56,7 @@ object GeminiProductHelper {
         if (apiKey.isBlank()) {
             return@withContext AiProductSuggestion(
                 success = false,
-                errorMessage = "Add your free Gemini API key in the Reach/Settings tab first."
+                errorMessage = "Add your free Gemini API key in the Reach tab first."
             )
         }
 
@@ -72,8 +73,8 @@ object GeminiProductHelper {
         }
 
         val mimeType = when {
-            photoDataUri.startsWith("data:image/png") -> "image/png"
-            photoDataUri.startsWith("data:image/webp") -> "image/webp"
+            photoDataUri.startsWith("data:image/png", ignoreCase = true) -> "image/png"
+            photoDataUri.startsWith("data:image/webp", ignoreCase = true) -> "image/webp"
             else -> "image/jpeg"
         }
 
@@ -95,72 +96,95 @@ object GeminiProductHelper {
             }
         """.trimIndent()
 
-        val requestBody = JSONObject().put(
-            "contents",
-            JSONArray().put(
-                JSONObject().put(
-                    "parts",
-                    JSONArray()
-                        .put(JSONObject().put("text", prompt))
-                        .put(
-                            JSONObject().put(
-                                "inline_data",
-                                JSONObject()
-                                    .put("mime_type", mimeType)
-                                    .put("data", base64Part)
+        val requestBody = JSONObject()
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray()
+                            .put(JSONObject().put("text", prompt))
+                            .put(
+                                JSONObject().put(
+                                    "inline_data",
+                                    JSONObject()
+                                        .put("mime_type", mimeType)
+                                        .put("data", base64Part)
+                                )
                             )
-                        )
+                    )
                 )
             )
-        ).put(
-            "generationConfig",
-            JSONObject().put("temperature", 0.2)
-        )
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("temperature", 0.2)
+                    .put("responseMimeType", "application/json")
+            )
 
         var lastError = "Could not connect to Gemini AI."
         for (model in MODEL_CANDIDATES) {
+            var conn: HttpURLConnection? = null
             try {
                 val urlStr =
-                    "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 12000
-                    readTimeout = 20000
+                    connectTimeout = 15000
+                    readTimeout = 25000
                     doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("x-goog-api-key", apiKey)
                 }
 
-                OutputStreamWriter(conn.outputStream).use { it.write(requestBody.toString()) }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                    it.write(requestBody.toString())
+                }
                 val code = conn.responseCode
 
                 if (code in 200..299) {
-                    val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                    conn.disconnect()
-
+                    val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use {
+                        it.readText()
+                    }
                     val parsed = parseResponseJson(raw)
                     if (parsed != null) return@withContext parsed
-                    lastError = "AI returned an unreadable format. Try again."
+                    lastError = "AI returned an unreadable format ($model). Try again."
                 } else {
                     val errText = try {
-                        conn.errorStream?.let { BufferedReader(InputStreamReader(it)).readText() }.orEmpty()
+                        conn.errorStream?.let {
+                            BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText()
+                        }.orEmpty()
                     } catch (_: Exception) {
                         ""
                     }
-                    conn.disconnect()
-                    if (code == 400 || code == 403) {
+                    val cleanErr = extractApiErrorMessage(errText)
+                    if (code == 401 || code == 403) {
                         return@withContext AiProductSuggestion(
                             success = false,
-                            errorMessage = "Invalid or restricted Gemini API key (HTTP $code)."
+                            errorMessage = "API key blocked (HTTP $code):$cleanErr"
                         )
                     }
-                    lastError = "AI busy (HTTP $code).${errText.take(80)}"
+                    lastError = "$model failed (HTTP $code):$cleanErr"
                 }
             } catch (e: Exception) {
                 lastError = "Network error: ${e.message ?: "check internet"}"
+            } finally {
+                conn?.disconnect()
             }
         }
 
         AiProductSuggestion(success = false, errorMessage = lastError)
+    }
+
+    private fun extractApiErrorMessage(errJson: String): String {
+        if (errJson.isBlank()) return "Empty error response"
+        return try {
+            val obj = JSONObject(errJson)
+            obj.optJSONObject("error")?.optString("message", "").orEmpty()
+                .ifBlank { errJson.take(120) }
+        } catch (_: Exception) {
+            errJson.take(120)
+        }
     }
 
     private fun parseResponseJson(raw: String): AiProductSuggestion? {
