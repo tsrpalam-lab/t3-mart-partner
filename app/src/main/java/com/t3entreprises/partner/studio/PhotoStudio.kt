@@ -28,8 +28,8 @@ data class StudioResult(
 )
 
 object PhotoStudio {
-    // Soft cool ice-gray studio backdrop (#EAF1F6) matching Blinkit-style catalog cards
-    val STUDIO_BG_COLOR: Int = Color.rgb(234, 241, 246)
+    // Clean pure white studio backdrop (#FFFFFF)
+    val STUDIO_BG_COLOR: Int = Color.WHITE
 
     private val segmenter by lazy {
         val options = SubjectSegmenterOptions.Builder()
