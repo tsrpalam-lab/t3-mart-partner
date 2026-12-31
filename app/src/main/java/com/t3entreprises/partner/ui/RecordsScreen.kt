@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -49,7 +50,6 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,7 +91,6 @@ private const val RECORDS_DELETE_PIN = "1920"
 private enum class TimeScope(val label: String) {
     TODAY("Today"),
     WEEK("This Week"),
-    MONTH("This Month"),
     PICK_MONTH("Pick Month"),
     ALL("All Time")
 }
@@ -143,6 +143,31 @@ private data class MergedCreditCustomer(
     val billCount: Int
 )
 
+private data class CreditEntry(
+    val customerName: String,
+    val amount: Double,
+    val timestampMillis: Long,
+    val settled: Boolean
+)
+
+private data class DaySummary(
+    val dayStartMillis: Long,
+    val dayOfMonth: Int,
+    val totalSales: Double,
+    val billCount: Int,
+    val isToday: Boolean
+)
+
+private data class MonthTopSeller(
+    val year: Int,
+    val monthZeroBased: Int,
+    val monthLabel: String,
+    val topProductName: String,
+    val topQty: Int,
+    val topRevenue: Double,
+    val monthTotalRevenue: Double
+)
+
 private val AccentUpi = Color(0xFF1D4ED8)
 private val AccentUpiBg = Color(0xFFDBEAFE)
 private val AccentCash = Color(0xFF0B4F71)
@@ -172,14 +197,16 @@ private fun formatMonthYear(year: Int, monthZeroBased: Int): String {
     return SimpleDateFormat("MMMM yyyy", Locale.US).format(cal.time)
 }
 
-private fun todayRangeMillis(): Pair<Long, Long> {
+private fun dayRangeMillis(anchorMillis: Long): Pair<Long, Long> {
     val start = Calendar.getInstance().apply {
+        timeInMillis = anchorMillis
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 0)
         set(Calendar.SECOND, 0)
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
     val end = Calendar.getInstance().apply {
+        timeInMillis = anchorMillis
         set(Calendar.HOUR_OF_DAY, 23)
         set(Calendar.MINUTE, 59)
         set(Calendar.SECOND, 59)
@@ -188,49 +215,58 @@ private fun todayRangeMillis(): Pair<Long, Long> {
     return start to end
 }
 
-private fun isInTimeScope(
-    timestampMillis: Long,
-    scope: TimeScope,
-    pickedYear: Int,
-    pickedMonth: Int
-): Boolean {
-    if (scope == TimeScope.ALL) return true
-    if (timestampMillis <= 0L) return false
+private fun startOfDayMillis(millis: Long = System.currentTimeMillis()): Long =
+    dayRangeMillis(millis).first
 
-    val now = Calendar.getInstance()
-    val target = Calendar.getInstance().apply { timeInMillis = timestampMillis }
-
-    return when (scope) {
-        TimeScope.TODAY -> {
-            now.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
-                now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
-        }
-        TimeScope.WEEK -> {
-            val startOfWeek = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-                add(Calendar.DAY_OF_YEAR, -6)
-            }
-            timestampMillis >= startOfWeek.timeInMillis
-        }
-        TimeScope.MONTH -> {
-            now.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
-                now.get(Calendar.MONTH) == target.get(Calendar.MONTH)
-        }
-        TimeScope.PICK_MONTH -> {
-            target.get(Calendar.YEAR) == pickedYear &&
-                target.get(Calendar.MONTH) == pickedMonth
-        }
-        TimeScope.ALL -> true
+private fun shiftDays(anchorMillis: Long, deltaDays: Int): Long {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = anchorMillis
+        add(Calendar.DAY_OF_YEAR, deltaDays)
     }
+    return startOfDayMillis(cal.timeInMillis)
+}
+
+private fun isSameDay(aMillis: Long, bMillis: Long): Boolean {
+    if (aMillis <= 0L || bMillis <= 0L) return false
+    val a = Calendar.getInstance().apply { timeInMillis = aMillis }
+    val b = Calendar.getInstance().apply { timeInMillis = bMillis }
+    return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
+        a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+}
+
+private fun formatDayLabel(dayMillis: Long): String {
+    val todayStart = startOfDayMillis()
+    val yesterdayStart = shiftDays(todayStart, -1)
+    val sdf = SimpleDateFormat("EEE, dd MMM yyyy", Locale.US)
+    return when {
+        isSameDay(dayMillis, todayStart) -> "Today (${SimpleDateFormat("dd MMM", Locale.US).format(Date(dayMillis))})"
+        isSameDay(dayMillis, yesterdayStart) -> "Yesterday (${SimpleDateFormat("dd MMM", Locale.US).format(Date(dayMillis))})"
+        else -> sdf.format(Date(dayMillis))
+    }
+}
+
+private fun formatShortDayTitle(dayMillis: Long): String {
+    val todayStart = startOfDayMillis()
+    val yesterdayStart = shiftDays(todayStart, -1)
+    return when {
+        isSameDay(dayMillis, todayStart) -> "Today"
+        isSameDay(dayMillis, yesterdayStart) -> "Yesterday"
+        else -> SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date(dayMillis))
+    }
+}
+
+private fun isInMonth(timestampMillis: Long, year: Int, monthZeroBased: Int): Boolean {
+    if (timestampMillis <= 0L) return false
+    val cal = Calendar.getInstance().apply { timeInMillis = timestampMillis }
+    return cal.get(Calendar.YEAR) == year && cal.get(Calendar.MONTH) == monthZeroBased
 }
 
 @Composable
 fun AdminRecordsTab(store: PartnerStore) {
     val context = LocalContext.current
     val nowCal = remember { Calendar.getInstance() }
+    val todayStart = remember { startOfDayMillis() }
+
     var timeScope by remember { mutableStateOf(TimeScope.TODAY) }
     var pickedYear by remember { mutableIntStateOf(nowCal.get(Calendar.YEAR)) }
     var pickedMonth by remember { mutableIntStateOf(nowCal.get(Calendar.MONTH)) }
@@ -240,16 +276,29 @@ fun AdminRecordsTab(store: PartnerStore) {
     var rankMetric by remember { mutableStateOf(RankMetric.REVENUE) }
     var expandFullSheet by remember { mutableStateOf(false) }
 
+    // Non-null when user taps a day inside This Week or Pick Month
+    var selectedDayMillis by remember { mutableStateOf<Long?>(null) }
+
     var drillCategory by remember { mutableStateOf<CategoryStat?>(null) }
     var drillProductName by remember { mutableStateOf<String?>(null) }
     var showDeleteRecordsDialog by remember { mutableStateOf(false) }
+    var creditSearchQuery by remember { mutableStateOf("") }
 
-    // Back-swipe gesture closes open dialogs cleanly step-by-step
-    BackHandler(enabled = showDeleteRecordsDialog || drillProductName != null || drillCategory != null) {
+    // Back-swipe gesture closes popups first, then exits day-detail back to Week/Month
+    BackHandler(
+        enabled = showDeleteRecordsDialog ||
+            drillProductName != null ||
+            drillCategory != null ||
+            selectedDayMillis != null
+    ) {
         when {
             showDeleteRecordsDialog -> showDeleteRecordsDialog = false
             drillProductName != null -> drillProductName = null
             drillCategory != null -> drillCategory = null
+            selectedDayMillis != null -> {
+                selectedDayMillis = null
+                expandFullSheet = false
+            }
         }
     }
 
@@ -318,13 +367,26 @@ fun AdminRecordsTab(store: PartnerStore) {
         result
     }
 
-    val filteredOrders = remember(validOrders, timeScope, pickedYear, pickedMonth, sourceScope) {
-        if (sourceScope == SourceScope.COUNTER) emptyList()
-        else validOrders.filter { isInTimeScope(it.createdAt, timeScope, pickedYear, pickedMonth) }
+    // Active single-day view? (Either Today tab, or a day tapped from Week / Pick Month)
+    val isSingleDayView = timeScope == TimeScope.TODAY || selectedDayMillis != null
+    val activeDayMillis = if (timeScope == TimeScope.TODAY) todayStart else (selectedDayMillis ?: todayStart)
+
+    fun matchesCurrentTime(timestampMillis: Long): Boolean {
+        return when {
+            isSingleDayView -> isSameDay(timestampMillis, activeDayMillis)
+            timeScope == TimeScope.PICK_MONTH -> isInMonth(timestampMillis, pickedYear, pickedMonth)
+            timeScope == TimeScope.ALL -> true
+            else -> true
+        }
     }
-    val filteredPosSales = remember(allPosSales, timeScope, pickedYear, pickedMonth, sourceScope) {
+
+    val filteredOrders = remember(validOrders, timeScope, selectedDayMillis, pickedYear, pickedMonth, sourceScope) {
+        if (sourceScope == SourceScope.COUNTER) emptyList()
+        else validOrders.filter { matchesCurrentTime(it.createdAt) }
+    }
+    val filteredPosSales = remember(allPosSales, timeScope, selectedDayMillis, pickedYear, pickedMonth, sourceScope) {
         if (sourceScope == SourceScope.ONLINE) emptyList()
-        else allPosSales.filter { isInTimeScope(it.timestampMillis, timeScope, pickedYear, pickedMonth) }
+        else allPosSales.filter { matchesCurrentTime(it.timestampMillis) }
     }
 
     val onlineUpi = filteredOrders
@@ -361,10 +423,25 @@ fun AdminRecordsTab(store: PartnerStore) {
             .sortedByDescending { it.totalCredit }
     }
 
-    val mergedLedgerLines = remember(allEnrichedItems, timeScope, pickedYear, pickedMonth, sourceScope) {
+    val allTimeCreditEntries = remember(allPosSales, sourceScope) {
+        if (sourceScope == SourceScope.ONLINE) emptyList()
+        else allPosSales
+            .filter { it.creditAmount > 0.0 }
+            .map { sale ->
+                CreditEntry(
+                    customerName = sale.customerName.trim().ifBlank { "Unnamed Customer" },
+                    amount = sale.creditAmount,
+                    timestampMillis = sale.timestampMillis,
+                    settled = sale.creditSettled
+                )
+            }
+            .sortedByDescending { it.timestampMillis }
+    }
+
+    val mergedLedgerLines = remember(allEnrichedItems, timeScope, selectedDayMillis, pickedYear, pickedMonth, sourceScope) {
         allEnrichedItems
             .filter { item ->
-                isInTimeScope(item.timestampMillis, timeScope, pickedYear, pickedMonth) &&
+                matchesCurrentTime(item.timestampMillis) &&
                     (sourceScope == SourceScope.ALL || item.source == sourceScope)
             }
             .groupBy { it.productName.trim().lowercase() }
@@ -385,13 +462,14 @@ fun AdminRecordsTab(store: PartnerStore) {
     val scopedItems = remember(
         allEnrichedItems,
         timeScope,
+        selectedDayMillis,
         pickedYear,
         pickedMonth,
         sourceScope,
         sectionScope
     ) {
         allEnrichedItems.filter { item ->
-            val matchTime = isInTimeScope(item.timestampMillis, timeScope, pickedYear, pickedMonth)
+            val matchTime = matchesCurrentTime(item.timestampMillis)
             val matchSource = sourceScope == SourceScope.ALL || item.source == sourceScope
             val matchSection = when (sectionScope) {
                 SectionScope.ALL -> true
@@ -402,7 +480,7 @@ fun AdminRecordsTab(store: PartnerStore) {
         }
     }
 
-    val top5Products = remember(scopedItems, rankMetric) {
+    val rankedProducts = remember(scopedItems, rankMetric) {
         scopedItems
             .groupBy { it.productName.trim().lowercase() }
             .values
@@ -419,7 +497,6 @@ fun AdminRecordsTab(store: PartnerStore) {
             .sortedByDescending {
                 if (rankMetric == RankMetric.REVENUE) it.totalRevenue else it.totalQty.toDouble()
             }
-            .take(5)
     }
 
     val categoryStats = remember(scopedItems, rankMetric) {
@@ -480,10 +557,121 @@ fun AdminRecordsTab(store: PartnerStore) {
         arr.toList()
     }
 
-    val periodLabel = if (timeScope == TimeScope.PICK_MONTH) {
-        formatMonthYear(pickedYear, pickedMonth)
-    } else {
-        timeScope.label
+    // Current week (Monday .. Sunday)
+    val weekDaysSummary = remember(validOrders, allPosSales, sourceScope, todayStart) {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = todayStart
+            val dow = get(Calendar.DAY_OF_WEEK)
+            val offsetFromMonday = if (dow == Calendar.SUNDAY) -6 else (Calendar.MONDAY - dow)
+            add(Calendar.DAY_OF_YEAR, offsetFromMonday)
+        }
+        (0..6).map { idx ->
+            val dayStart = startOfDayMillis(cal.timeInMillis)
+            val dayOrders = if (sourceScope == SourceScope.COUNTER) emptyList()
+            else validOrders.filter { isSameDay(it.createdAt, dayStart) }
+            val dayPos = if (sourceScope == SourceScope.ONLINE) emptyList()
+            else allPosSales.filter { isSameDay(it.timestampMillis, dayStart) }
+            val total = dayOrders.sumOf { it.grandTotal.toDouble() } + dayPos.sumOf { it.totalAmount }
+            val res = DaySummary(
+                dayStartMillis = dayStart,
+                dayOfMonth = cal.get(Calendar.DAY_OF_MONTH),
+                totalSales = total,
+                billCount = dayOrders.size + dayPos.size,
+                isToday = isSameDay(dayStart, todayStart)
+            )
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+            res
+        }
+    }
+
+    // Month calendar days (day 1 .. maxDay)
+    val monthDaySummaries = remember(validOrders, allPosSales, sourceScope, pickedYear, pickedMonth, todayStart) {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, pickedYear)
+            set(Calendar.MONTH, pickedMonth)
+            set(Calendar.DAY_OF_MONTH, 1)
+        }
+        val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val firstDayOfWeekOffset = cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY // 0 = Sun .. 6 = Sat
+        val list = (1..maxDay).map { day ->
+            cal.set(Calendar.DAY_OF_MONTH, day)
+            val dStart = startOfDayMillis(cal.timeInMillis)
+            val dayOrders = if (sourceScope == SourceScope.COUNTER) emptyList()
+            else validOrders.filter { isSameDay(it.createdAt, dStart) }
+            val dayPos = if (sourceScope == SourceScope.ONLINE) emptyList()
+            else allPosSales.filter { isSameDay(it.timestampMillis, dStart) }
+            val total = dayOrders.sumOf { it.grandTotal.toDouble() } + dayPos.sumOf { it.totalAmount }
+            DaySummary(
+                dayStartMillis = dStart,
+                dayOfMonth = day,
+                totalSales = total,
+                billCount = dayOrders.size + dayPos.size,
+                isToday = isSameDay(dStart, todayStart)
+            )
+        }
+        firstDayOfWeekOffset to list
+    }
+
+    // What sold most each month (for All Time)
+    val topSellerByMonth = remember(allEnrichedItems, validOrders, allPosSales, sourceScope) {
+        val cal = Calendar.getInstance()
+        val monthRevenueMap = mutableMapOf<Pair<Int, Int>, Double>()
+        if (sourceScope != SourceScope.COUNTER) {
+            for (o in validOrders) {
+                if (o.createdAt > 0L) {
+                    cal.timeInMillis = o.createdAt
+                    val key = cal.get(Calendar.YEAR) to cal.get(Calendar.MONTH)
+                    monthRevenueMap[key] = (monthRevenueMap[key] ?: 0.0) + o.grandTotal.toDouble()
+                }
+            }
+        }
+        if (sourceScope != SourceScope.ONLINE) {
+            for (p in allPosSales) {
+                if (p.timestampMillis > 0L) {
+                    cal.timeInMillis = p.timestampMillis
+                    val key = cal.get(Calendar.YEAR) to cal.get(Calendar.MONTH)
+                    monthRevenueMap[key] = (monthRevenueMap[key] ?: 0.0) + p.totalAmount
+                }
+            }
+        }
+
+        val itemsByMonth = allEnrichedItems
+            .filter { (sourceScope == SourceScope.ALL || it.source == sourceScope) && it.timestampMillis > 0L }
+            .groupBy { item ->
+                cal.timeInMillis = item.timestampMillis
+                cal.get(Calendar.YEAR) to cal.get(Calendar.MONTH)
+            }
+
+        itemsByMonth.entries
+            .sortedWith(compareByDescending, List<EnrichedSaleItem>>> { it.key.first }.thenByDescending { it.key.second })
+            .map { (key, items) ->
+                val winner = items
+                    .groupBy { it.productName.trim().lowercase() }
+                    .values
+                    .map { group ->
+                        Triple(
+                            group.first().productName,
+                            group.sumOf { it.quantity },
+                            group.sumOf { it.revenue }
+                        )
+                    }
+                    .maxWithOrNull(compareBy<Triple<String, Int, Double>> { it.second }.thenBy { it.third })
+                MonthTopSeller(
+                    year = key.first,
+                    monthZeroBased = key.second,
+                    monthLabel = formatMonthYear(key.first, key.second),
+                    topProductName = winner?.first ?: "-",
+                    topQty = winner?.second ?: 0,
+                    topRevenue = winner?.third ?: 0.0,
+                    monthTotalRevenue = monthRevenueMap[key] ?: 0.0
+                )
+            }
+    }
+
+    val periodLabel = when {
+        isSingleDayView -> formatShortDayTitle(activeDayMillis)
+        timeScope == TimeScope.PICK_MONTH -> formatMonthYear(pickedYear, pickedMonth)
+        else -> timeScope.label
     }
 
     LazyColumn(
@@ -493,66 +681,24 @@ fun AdminRecordsTab(store: PartnerStore) {
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Time Range Chips
+        // 1. 4 Clean Time Range Tabs
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(TimeScope.entries) { scope ->
                     FilterChipPill(
                         label = scope.label,
                         selected = timeScope == scope,
-                        onClick = { timeScope = scope }
+                        onClick = {
+                            timeScope = scope
+                            selectedDayMillis = null
+                            expandFullSheet = false
+                        }
                     )
                 }
             }
         }
 
-        if (timeScope == TimeScope.PICK_MONTH) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
-                    border = BorderStroke(1.dp, PartnerColors.Border)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = {
-                            if (pickedMonth == 0) {
-                                pickedMonth = 11
-                                pickedYear -= 1
-                            } else {
-                                pickedMonth -= 1
-                            }
-                        }) {
-                            Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month", tint = PartnerColors.OceanDeep)
-                        }
-                        Text(
-                            text = formatMonthYear(pickedYear, pickedMonth),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = PartnerColors.OceanDeep
-                        )
-                        IconButton(onClick = {
-                            if (pickedMonth == 11) {
-                                pickedMonth = 0
-                                pickedYear += 1
-                            } else {
-                                pickedMonth += 1
-                            }
-                        }) {
-                            Icon(Icons.Default.ChevronRight, contentDescription = "Next Month", tint = PartnerColors.OceanDeep)
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Source Filter (All / Online Mart / Counter)
+        // 2. Source Filter (All Combined / Online Mart / Counter)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -569,644 +715,636 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
         }
 
-        // 3. Total Sales & Payment Breakdown Hero Card
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = PartnerColors.OceanDeep)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+        // Back bar when inspecting a day tapped inside This Week or Pick Month
+        if (selectedDayMillis != null && timeScope != TimeScope.TODAY) {
+            item {
+                val backLabel = if (timeScope == TimeScope.WEEK) "Back to This Week" else "Back to ${formatMonthYear(pickedYear, pickedMonth)}"
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = PartnerColors.OceanLight,
+                    border = BorderStroke(1.dp, PartnerColors.OceanDeep.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            selectedDayMillis = null
+                            expandFullSheet = false
+                        }
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
-                            Text(
-                                text = "TOTAL SALES (${periodLabel.uppercase()})",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = PartnerColors.SkyTop
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = formatRs(grandRevenue),
-                                fontSize = 30.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color.White.copy(alpha = 0.14f)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                horizontalAlignment = Alignment.End
-                            ) {
-                                Text(
-                                    text = "${filteredOrders.size + filteredPosSales.size} Bills",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PartnerColors.YellowCta
-                                )
-                                Text(
-                                    text = "Online ${filteredOrders.size} • Counter ${filteredPosSales.size}",
-                                    fontSize = 10.sp,
-                                    color = Color.White.copy(alpha = 0.85f)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.ChevronLeft,
+                                contentDescription = backLabel,
+                                tint = PartnerColors.OceanDeep,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = backLabel,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PartnerColors.OceanDeep
+                            )
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PaymentSplitTile(
-                            label = "UPI",
-                            amount = formatRs(totalUpi),
-                            accent = AccentUpi,
-                            bg = AccentUpiBg,
-                            modifier = Modifier.weight(1f)
-                        )
-                        PaymentSplitTile(
-                            label = "Cash",
-                            amount = formatRs(totalCash),
-                            accent = AccentCash,
-                            bg = AccentCashBg,
-                            modifier = Modifier.weight(1f)
-                        )
-                        PaymentSplitTile(
-                            label = "Credit",
-                            amount = formatRs(totalCredit),
-                            accent = AccentCredit,
-                            bg = AccentCreditBg,
-                            modifier = Modifier.weight(1f)
+                        Text(
+                            text = formatDayLabel(activeDayMillis),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PartnerColors.TextMuted
                         )
                     }
                 }
             }
         }
 
-        // 4. AUTO-MERGED SALES SUMMARY SHEET (+ PIN-LOCKED DELETE BUTTON)
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
-                border = BorderStroke(1.dp, PartnerColors.Border)
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+        // ============================================================
+        // VIEW A: CLEAN SINGLE-DAY VIEW (Today or tapped day)
+        // ============================================================
+        if (isSingleDayView) {
+            item {
+                TotalSalesHeroCard(
+                    title = "TOTAL SALES (${periodLabel.uppercase()})",
+                    grandRevenue = grandRevenue,
+                    totalBills = filteredOrders.size + filteredPosSales.size,
+                    onlineBills = filteredOrders.size,
+                    counterBills = filteredPosSales.size,
+                    totalUpi = totalUpi,
+                    totalCash = totalCash,
+                    totalCredit = totalCredit
+                )
+            }
+
+            item {
+                SalesSheetCard(
+                    sheetTitle = "$periodLabel Sales Sheet",
+                    mergedLedgerLines = mergedLedgerLines,
+                    expandFullSheet = expandFullSheet,
+                    onToggleExpand = { expandFullSheet = !expandFullSheet },
+                    onDeleteClick = { showDeleteRecordsDialog = true },
+                    onProductTap = { drillProductName = it },
+                    totalUpi = totalUpi,
+                    totalCash = totalCash,
+                    totalCredit = totalCredit,
+                    grandRevenue = grandRevenue,
+                    mergedCredits = mergedCredits
+                )
+            }
+
+            item {
+                SectionAndMetricToggleCard(
+                    sectionScope = sectionScope,
+                    onSectionChange = { sectionScope = it },
+                    rankMetric = rankMetric,
+                    onMetricChange = { rankMetric = it }
+                )
+            }
+
+            item {
+                ProductsSoldBarGraphCard(
+                    title = "Products Sold ($periodLabel • ${sectionScope.label})",
+                    subtitle = "Tap any product bar for its monthly trend",
+                    products = rankedProducts,
+                    rankMetric = rankMetric,
+                    onProductTap = { drillProductName = it }
+                )
+            }
+        }
+
+        // ============================================================
+        // VIEW B: THIS WEEK (All 7 Days — tap any day for Today view)
+        // ============================================================
+        if (timeScope == TimeScope.WEEK && selectedDayMillis == null) {
+            item {
+                val weekTotal = weekDaysSummary.sumOf { it.totalSales }
+                val weekBills = weekDaysSummary.sumOf { it.billCount }
+                val dayFmt = remember { SimpleDateFormat("EEEE", Locale.US) }
+                val dateFmt = remember { SimpleDateFormat("dd MMM", Locale.US) }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+                    border = BorderStroke(1.dp, PartnerColors.Border)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.ReceiptLong,
-                                contentDescription = "Sales Sheet",
-                                tint = PartnerColors.OceanDeep,
-                                modifier = Modifier.size(20.dp)
-                            )
                             Column {
                                 Text(
-                                    text = "$periodLabel Sales Sheet",
+                                    text = "This Week (Mon – Sun)",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PartnerColors.OceanDeep
+                                )
+                                Text(
+                                    text = "Tap any day to open that day's sheet & graph",
+                                    fontSize = 11.sp,
+                                    color = PartnerColors.TextMuted
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = PartnerColors.OceanLight
+                            ) {
+                                Text(
+                                    text = "${formatRs(weekTotal)} • $weekBills",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PartnerColors.OceanDeep,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = PartnerColors.Border)
+
+                        weekDaysSummary.forEach { day ->
+                            val hasSales = day.totalSales > 0.0 || day.billCount > 0
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        when {
+                                            day.isToday -> PartnerColors.OceanLight
+                                            hasSales -> PartnerColors.Canvas
+                                            else -> Color.Transparent
+                                        }
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (day.isToday) PartnerColors.OceanDeep.copy(alpha = 0.35f) else PartnerColors.Border.copy(alpha = 0.6f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        selectedDayMillis = day.dayStartMillis
+                                        expandFullSheet = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (day.isToday) PartnerColors.OceanDeep
+                                                else if (hasSales) BarSky.copy(alpha = 0.3f)
+                                                else PartnerColors.Border.copy(alpha = 0.5f)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${day.dayOfMonth}",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (day.isToday) Color.White else PartnerColors.OceanDeep
+                                        )
+                                    }
+                                    Column {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = dayFmt.format(Date(day.dayStartMillis)),
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = PartnerColors.TextDark
+                                            )
+                                            if (day.isToday) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = PartnerColors.YellowCta
+                                                ) {
+                                                    Text(
+                                                        text = "TODAY",
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = PartnerColors.OceanDeep,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "${dateFmt.format(Date(day.dayStartMillis))} • ${day.billCount} bill${if (day.billCount == 1) "" else "s"}",
+                                            fontSize = 11.sp,
+                                            color = PartnerColors.TextMuted
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = formatRs(day.totalSales),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (hasSales) PartnerColors.OceanDeep else PartnerColors.TextMuted
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.ChevronRight,
+                                        contentDescription = "Open day",
+                                        tint = PartnerColors.TextMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // VIEW C: PICK MONTH (Calendar Sheet + Month Total + Top 5+)
+        // ============================================================
+        if (timeScope == TimeScope.PICK_MONTH && selectedDayMillis == null) {
+            item {
+                val (leadingBlanks, dayList) = monthDaySummaries
+                MonthCalendarSheetCard(
+                    monthTitle = formatMonthYear(pickedYear, pickedMonth),
+                    leadingBlanks = leadingBlanks,
+                    days = dayList,
+                    onPrevMonth = {
+                        if (pickedMonth == 0) {
+                            pickedMonth = 11
+                            pickedYear -= 1
+                        } else {
+                            pickedMonth -= 1
+                        }
+                    },
+                    onNextMonth = {
+                        if (pickedMonth == 11) {
+                            pickedMonth = 0
+                            pickedYear += 1
+                        } else {
+                            pickedMonth += 1
+                        }
+                    },
+                    onDayTap = { dayMillis ->
+                        selectedDayMillis = dayMillis
+                        expandFullSheet = false
+                    }
+                )
+            }
+
+            item {
+                TotalSalesHeroCard(
+                    title = "TOTAL SALES (${formatMonthYear(pickedYear, pickedMonth).uppercase()})",
+                    grandRevenue = grandRevenue,
+                    totalBills = filteredOrders.size + filteredPosSales.size,
+                    onlineBills = filteredOrders.size,
+                    counterBills = filteredPosSales.size,
+                    totalUpi = totalUpi,
+                    totalCash = totalCash,
+                    totalCredit = totalCredit
+                )
+            }
+
+            item {
+                SectionAndMetricToggleCard(
+                    sectionScope = sectionScope,
+                    onSectionChange = { sectionScope = it },
+                    rankMetric = rankMetric,
+                    onMetricChange = { rankMetric = it }
+                )
+            }
+
+            item {
+                TopProductsCard(
+                    title = "Most Sold Items (${sectionScope.label})",
+                    subtitle = "${formatMonthYear(pickedYear, pickedMonth)} • Top items • Tap for monthly trend",
+                    products = rankedProducts.take(10),
+                    rankMetric = rankMetric,
+                    onProductTap = { drillProductName = it }
+                )
+            }
+        }
+
+        // ============================================================
+        // VIEW D: ALL TIME (Super Detailed)
+        // ============================================================
+        if (timeScope == TimeScope.ALL && selectedDayMillis == null) {
+            item {
+                TotalSalesHeroCard(
+                    title = "ALL-TIME TOTAL SALES",
+                    grandRevenue = grandRevenue,
+                    totalBills = filteredOrders.size + filteredPosSales.size,
+                    onlineBills = filteredOrders.size,
+                    counterBills = filteredPosSales.size,
+                    totalUpi = totalUpi,
+                    totalCash = totalCash,
+                    totalCredit = totalCredit
+                )
+            }
+
+            // Credit (Udhaar) Ledger: Name + Amount + Day & Time
+            item {
+                CreditLedgerCard(
+                    entries = allTimeCreditEntries,
+                    searchQuery = creditSearchQuery,
+                    onSearchChange = { creditSearchQuery = it },
+                    onDeleteClick = { showDeleteRecordsDialog = true }
+                )
+            }
+
+            // Sales Amount Bar Graph (12 Months)
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+                    border = BorderStroke(1.dp, PartnerColors.Border)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Sales Amount Bar Graph",
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = PartnerColors.TextDark
                                 )
                                 Text(
-                                    text = "Same products auto-added (${mergedLedgerLines.size} items)",
+                                    text = "${sourceScope.label} • Revenue by month",
+                                    fontSize = 11.sp,
+                                    color = PartnerColors.TextMuted
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { chartYear -= 1 }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Default.ChevronLeft, contentDescription = "Prev Year", tint = PartnerColors.OceanDeep)
+                                }
+                                Text(
+                                    text = "$chartYear",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PartnerColors.OceanDeep
+                                )
+                                IconButton(onClick = { chartYear += 1 }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Default.ChevronRight, contentDescription = "Next Year", tint = PartnerColors.OceanDeep)
+                                }
+                            }
+                        }
+
+                        MonthlyVerticalBarChart(
+                            values = monthlyTotals,
+                            valueFormatter = { formatRs(it) },
+                            onMonthTap = { mIdx ->
+                                pickedYear = chartYear
+                                pickedMonth = mIdx
+                                timeScope = TimeScope.PICK_MONTH
+                                selectedDayMillis = null
+                            }
+                        )
+                        Text(
+                            text = "Tip: Tap any month bar to open that month's Calendar Sheet & Top Sellers.",
+                            fontSize = 11.sp,
+                            color = PartnerColors.TextMuted
+                        )
+                    }
+                }
+            }
+
+            item {
+                SectionAndMetricToggleCard(
+                    sectionScope = sectionScope,
+                    onSectionChange = { sectionScope = it },
+                    rankMetric = rankMetric,
+                    onMetricChange = { rankMetric = it }
+                )
+            }
+
+            // All-Time Best Selling Items
+            item {
+                TopProductsCard(
+                    title = "All-Time Best Selling Items (${sectionScope.label})",
+                    subtitle = "Across all categories • Tap any product for monthly trend",
+                    products = rankedProducts.take(10),
+                    rankMetric = rankMetric,
+                    onProductTap = { drillProductName = it }
+                )
+            }
+
+            // Category Sales Breakdown
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+                    border = BorderStroke(1.dp, PartnerColors.Border)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BarChart,
+                                contentDescription = "Categories",
+                                tint = PartnerColors.OceanDeep,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Category Sales Breakdown (${sectionScope.label})",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PartnerColors.TextDark
+                                )
+                                Text(
+                                    text = "Tap any category bar to see top-selling products inside",
                                     fontSize = 11.sp,
                                     color = PartnerColors.TextMuted
                                 )
                             }
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (mergedLedgerLines.size > 10) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = PartnerColors.OceanLight,
-                                    modifier = Modifier.clickable { expandFullSheet = !expandFullSheet }
+                        if (categoryStats.isEmpty()) {
+                            Text(
+                                text = "No category sales recorded yet.",
+                                fontSize = 13.sp,
+                                color = PartnerColors.TextMuted,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        } else {
+                            val maxCatVal = categoryStats.maxOf {
+                                if (rankMetric == RankMetric.REVENUE) it.totalRevenue else it.totalQty.toDouble()
+                            }.coerceAtLeast(1.0)
+
+                            categoryStats.forEachIndexed { idx, cat ->
+                                val value = if (rankMetric == RankMetric.REVENUE) cat.totalRevenue else cat.totalQty.toDouble()
+                                val fraction = (value / maxCatVal).toFloat().coerceIn(0.06f, 1f)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(PartnerColors.Canvas.copy(alpha = 0.65f))
+                                        .clickable { drillCategory = cat }
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = if (expandFullSheet) "Less" else "All ${mergedLedgerLines.size}",
+                                            text = "${cat.category} (${cat.products.size} items)",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PartnerColors.TextDark,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "${cat.totalQty} qty • ${formatRs(cat.totalRevenue)}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = PartnerColors.OceanDeep
+                                        )
+                                    }
+                                    HorizontalBarTrack(
+                                        fraction = fraction,
+                                        barColor = if (idx == 0) PartnerColors.OceanDeep else Color(0xFF0284C7)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // What Got Sold Most In Each Month
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+                    border = BorderStroke(1.dp, PartnerColors.Border)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = "Monthly Top Sellers",
+                                tint = PartnerColors.OceanDeep,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Most Sold Item Each Month",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PartnerColors.TextDark
+                                )
+                                Text(
+                                    text = "Top #1 seller per month • Tap to open that month",
+                                    fontSize = 11.sp,
+                                    color = PartnerColors.TextMuted
+                                )
+                            }
+                        }
+
+                        if (topSellerByMonth.isEmpty()) {
+                            Text(
+                                text = "No monthly sales data yet.",
+                                fontSize = 13.sp,
+                                color = PartnerColors.TextMuted,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        } else {
+                            topSellerByMonth.forEach { m ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(PartnerColors.Canvas)
+                                        .clickable {
+                                            pickedYear = m.year
+                                            pickedMonth = m.monthZeroBased
+                                            timeScope = TimeScope.PICK_MONTH
+                                            selectedDayMillis = null
+                                        }
+                                        .padding(11.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = m.monthLabel,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = PartnerColors.OceanDeep
                                         )
-                                        Icon(
-                                            imageVector = if (expandFullSheet) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                            contentDescription = null,
-                                            tint = PartnerColors.OceanDeep,
-                                            modifier = Modifier.size(16.dp)
+                                        Text(
+                                            text = m.topProductName,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = PartnerColors.TextDark,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${m.topQty} units sold • ${formatRs(m.topRevenue)}",
+                                            fontSize = 11.sp,
+                                            color = PartnerColors.TextMuted
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = formatRs(m.monthTotalRevenue),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = PartnerColors.OceanDeep
+                                        )
+                                        Text(
+                                            text = "Month total",
+                                            fontSize = 10.sp,
+                                            color = PartnerColors.TextMuted
                                         )
                                     }
                                 }
                             }
-
-                            // Password-protected Delete Button
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = PartnerColors.DangerLight,
-                                border = BorderStroke(1.dp, PartnerColors.Danger.copy(alpha = 0.35f)),
-                                modifier = Modifier.clickable { showDeleteRecordsDialog = true }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = "Delete test records",
-                                        tint = PartnerColors.Danger,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = "Delete",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = PartnerColors.Danger
-                                    )
-                                }
-                            }
                         }
                     }
-
-                    HorizontalDivider(color = PartnerColors.Border)
-
-                    if (mergedLedgerLines.isEmpty()) {
-                        Text(
-                            text = "No items sold in this period yet.",
-                            fontSize = 13.sp,
-                            color = PartnerColors.TextMuted,
-                            modifier = Modifier.padding(vertical = 6.dp)
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "PRODUCT",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = PartnerColors.TextMuted,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "QTY",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = PartnerColors.TextMuted,
-                                modifier = Modifier.width(56.dp),
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = "AMOUNT",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = PartnerColors.TextMuted,
-                                modifier = Modifier.width(78.dp),
-                                textAlign = TextAlign.End
-                            )
-                        }
-
-                        val shownLines = if (expandFullSheet) mergedLedgerLines else mergedLedgerLines.take(10)
-                        shownLines.forEachIndexed { idx, line ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (idx % 2 == 0) PartnerColors.Canvas.copy(alpha = 0.65f) else Color.Transparent)
-                                    .clickable { drillProductName = line.productName }
-                                    .padding(horizontal = 8.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = line.productName,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = PartnerColors.TextDark,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "×${line.totalQty}",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = PartnerColors.OceanDeep,
-                                    modifier = Modifier.width(56.dp),
-                                    textAlign = TextAlign.Center
-                                )
-                                Text(
-                                    text = formatRs(line.totalRevenue),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PartnerColors.TextDark,
-                                    modifier = Modifier.width(78.dp),
-                                    textAlign = TextAlign.End
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = PartnerColors.Border)
-
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        LedgerTotalRow("UPI Received", formatRs(totalUpi), AccentUpi)
-                        LedgerTotalRow("Cash Received", formatRs(totalCash), AccentCash)
-                        LedgerTotalRow("Credit (Udhaar)", formatRs(totalCredit), AccentCredit)
-                        HorizontalDivider(color = PartnerColors.Border.copy(alpha = 0.6f))
-                        LedgerTotalRow("Grand Total", formatRs(grandRevenue), PartnerColors.OceanDeep, boldLabel = true)
-                    }
-
-                    if (mergedCredits.isNotEmpty()) {
-                        HorizontalDivider(color = PartnerColors.Border)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(AccentCreditBg)
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "CREDITS (UDHAAR) — ${mergedCredits.size} CUSTOMER${if (mergedCredits.size == 1) "" else "S"}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = AccentCredit
-                            )
-                            mergedCredits.forEach { c ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (c.billCount > 1) "${c.customerName} (${c.billCount} bills)" else c.customerName,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = PartnerColors.TextDark,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = formatRs(c.totalCredit),
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = AccentCredit
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5. Wholesale vs Regular Switch + Metric Toggle
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
-                border = BorderStroke(1.dp, PartnerColors.Border)
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SectionScope.entries.forEach { sec ->
-                            FilterChipPill(
-                                label = sec.label,
-                                selected = sectionScope == sec,
-                                onClick = { sectionScope = sec },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Rank bars by:",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = PartnerColors.TextMuted
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            RankMetric.entries.forEach { m ->
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (rankMetric == m) PartnerColors.YellowCta else PartnerColors.Canvas,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (rankMetric == m) PartnerColors.OceanDeep else PartnerColors.Border
-                                    ),
-                                    modifier = Modifier.clickable { rankMetric = m }
-                                ) {
-                                    Text(
-                                        text = m.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = PartnerColors.TextDark,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 6. TOP 5 MOST-SOLD PRODUCTS
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
-                border = BorderStroke(1.dp, PartnerColors.Border)
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(PartnerColors.YellowCta),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.EmojiEvents,
-                                contentDescription = "Top 5",
-                                tint = PartnerColors.OceanDeep,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "Top 5 Most-Sold Products (${sectionScope.label})",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = PartnerColors.TextDark
-                            )
-                            Text(
-                                text = "Across all categories • Tap any product for monthly trend",
-                                fontSize = 11.sp,
-                                color = PartnerColors.TextMuted
-                            )
-                        }
-                    }
-
-                    if (top5Products.isEmpty()) {
-                        Text(
-                            text = "No sales recorded in this period yet.",
-                            fontSize = 13.sp,
-                            color = PartnerColors.TextMuted,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                    } else {
-                        val maxVal = top5Products.maxOf {
-                            if (rankMetric == RankMetric.REVENUE) it.totalRevenue else it.totalQty.toDouble()
-                        }.coerceAtLeast(1.0)
-
-                        top5Products.forEachIndexed { idx, prod ->
-                            val value = if (rankMetric == RankMetric.REVENUE) prod.totalRevenue else prod.totalQty.toDouble()
-                            val fraction = (value / maxVal).toFloat().coerceIn(0.06f, 1f)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { drillProductName = prod.productName }
-                                    .padding(vertical = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "#${idx + 1}  ${prod.productName}",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = PartnerColors.TextDark,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "${prod.totalQty} sold • ${formatRs(prod.totalRevenue)}",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = PartnerColors.OceanDeep
-                                    )
-                                }
-                                Text(text = prod.category, fontSize = 10.sp, color = PartnerColors.TextMuted)
-                                HorizontalBarTrack(
-                                    fraction = fraction,
-                                    barColor = if (idx == 0) PartnerColors.OceanDeep else BarSky
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 7. CATEGORY BAR DIAGRAM
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
-                border = BorderStroke(1.dp, PartnerColors.Border)
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.BarChart,
-                            contentDescription = "Categories",
-                            tint = PartnerColors.OceanDeep,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column {
-                            Text(
-                                text = "Category Sales Breakdown (${sectionScope.label})",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = PartnerColors.TextDark
-                            )
-                            Text(
-                                text = "Tap any category bar to see top-selling products inside",
-                                fontSize = 11.sp,
-                                color = PartnerColors.TextMuted
-                            )
-                        }
-                    }
-
-                    if (categoryStats.isEmpty()) {
-                        Text(
-                            text = "No category sales in this period yet.",
-                            fontSize = 13.sp,
-                            color = PartnerColors.TextMuted,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                    } else {
-                        val maxCatVal = categoryStats.maxOf {
-                            if (rankMetric == RankMetric.REVENUE) it.totalRevenue else it.totalQty.toDouble()
-                        }.coerceAtLeast(1.0)
-
-                        categoryStats.forEachIndexed { idx, cat ->
-                            val value = if (rankMetric == RankMetric.REVENUE) cat.totalRevenue else cat.totalQty.toDouble()
-                            val fraction = (value / maxCatVal).toFloat().coerceIn(0.06f, 1f)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(PartnerColors.Canvas.copy(alpha = 0.65f))
-                                    .clickable { drillCategory = cat }
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${cat.category} (${cat.products.size} items)",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = PartnerColors.TextDark,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = "${cat.totalQty} qty • ${formatRs(cat.totalRevenue)}",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = PartnerColors.OceanDeep
-                                    )
-                                }
-                                HorizontalBarTrack(
-                                    fraction = fraction,
-                                    barColor = if (idx == 0) PartnerColors.OceanDeep else Color(0xFF0284C7)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 8. 12-MONTH SALES TREND BAR CHART
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
-                border = BorderStroke(1.dp, PartnerColors.Border)
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "Monthly Sales Trend",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = PartnerColors.TextDark
-                            )
-                            Text(
-                                text = "${sourceScope.label} • Revenue by month",
-                                fontSize = 11.sp,
-                                color = PartnerColors.TextMuted
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { chartYear -= 1 }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Default.ChevronLeft, contentDescription = "Prev Year", tint = PartnerColors.OceanDeep)
-                            }
-                            Text(
-                                text = "$chartYear",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = PartnerColors.OceanDeep
-                            )
-                            IconButton(onClick = { chartYear += 1 }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Default.ChevronRight, contentDescription = "Next Year", tint = PartnerColors.OceanDeep)
-                            }
-                        }
-                    }
-
-                    MonthlyVerticalBarChart(
-                        values = monthlyTotals,
-                        valueFormatter = { formatRs(it) },
-                        onMonthTap = { mIdx ->
-                            pickedYear = chartYear
-                            pickedMonth = mIdx
-                            timeScope = TimeScope.PICK_MONTH
-                        }
-                    )
-                    Text(
-                        text = "Tip: Tap any month bar to jump straight to that month's Sales Sheet, Top 5 & Categories.",
-                        fontSize = 11.sp,
-                        color = PartnerColors.TextMuted
-                    )
                 }
             }
         }
@@ -1216,15 +1354,16 @@ fun AdminRecordsTab(store: PartnerStore) {
 
     if (showDeleteRecordsDialog) {
         DeleteRecordsPinDialog(
-            filteredOrders = filteredOrders,
-            filteredPosSales = filteredPosSales,
+            initialDayMillis = activeDayMillis,
+            allOrders = validOrders,
+            allPosSales = allPosSales,
             onDismiss = { showDeleteRecordsDialog = false },
-            onDeleteTodayBulk = { delOnline, delCounter ->
-                val (start, end) = todayRangeMillis()
+            onDeleteDayBulk = { targetDayMillis, delOnline, delCounter ->
+                val (start, end) = dayRangeMillis(targetDayMillis)
                 val (onCnt, ctCnt) = store.deleteDailyRecords(start, end, delOnline, delCounter)
                 Toast.makeText(
                     context,
-                    "Deleted $onCnt online & $ctCnt counter test records from Today.",
+                    "Deleted $onCnt online & $ctCnt counter records from ${formatShortDayTitle(targetDayMillis)}.",
                     Toast.LENGTH_LONG
                 ).show()
                 showDeleteRecordsDialog = false
@@ -1260,11 +1399,894 @@ fun AdminRecordsTab(store: PartnerStore) {
 }
 
 @Composable
+private fun TotalSalesHeroCard(
+    title: String,
+    grandRevenue: Double,
+    totalBills: Int,
+    onlineBills: Int,
+    counterBills: Int,
+    totalUpi: Double,
+    totalCash: Double,
+    totalCredit: Double
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = PartnerColors.OceanDeep)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column {
+                    Text(
+                        text = title,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PartnerColors.SkyTop
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = formatRs(grandRevenue),
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.14f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text(
+                            text = "$totalBills Bills",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PartnerColors.YellowCta
+                        )
+                        Text(
+                            text = "Online $onlineBills • Counter $counterBills",
+                            fontSize = 10.sp,
+                            color = Color.White.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PaymentSplitTile(
+                    label = "UPI",
+                    amount = formatRs(totalUpi),
+                    accent = AccentUpi,
+                    bg = AccentUpiBg,
+                    modifier = Modifier.weight(1f)
+                )
+                PaymentSplitTile(
+                    label = "Cash",
+                    amount = formatRs(totalCash),
+                    accent = AccentCash,
+                    bg = AccentCashBg,
+                    modifier = Modifier.weight(1f)
+                )
+                PaymentSplitTile(
+                    label = "Credit",
+                    amount = formatRs(totalCredit),
+                    accent = AccentCredit,
+                    bg = AccentCreditBg,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SalesSheetCard(
+    sheetTitle: String,
+    mergedLedgerLines: List<ProductStat>,
+    expandFullSheet: Boolean,
+    onToggleExpand: () -> Unit,
+    onDeleteClick: () -> Unit,
+    onProductTap: (String) -> Unit,
+    totalUpi: Double,
+    totalCash: Double,
+    totalCredit: Double,
+    grandRevenue: Double,
+    mergedCredits: List<MergedCreditCustomer>
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+        border = BorderStroke(1.dp, PartnerColors.Border)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ReceiptLong,
+                        contentDescription = "Sales Sheet",
+                        tint = PartnerColors.OceanDeep,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = sheetTitle,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = PartnerColors.TextDark
+                        )
+                        Text(
+                            text = "Same products auto-added (${mergedLedgerLines.size} items)",
+                            fontSize = 11.sp,
+                            color = PartnerColors.TextMuted
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (mergedLedgerLines.size > 10) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = PartnerColors.OceanLight,
+                            modifier = Modifier.clickable(onClick = onToggleExpand)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (expandFullSheet) "Less" else "All ${mergedLedgerLines.size}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PartnerColors.OceanDeep
+                                )
+                                Icon(
+                                    imageVector = if (expandFullSheet) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = PartnerColors.OceanDeep,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Password-protected Delete Button (1920)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = PartnerColors.DangerLight,
+                        border = BorderStroke(1.dp, PartnerColors.Danger.copy(alpha = 0.35f)),
+                        modifier = Modifier.clickable(onClick = onDeleteClick)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete records",
+                                tint = PartnerColors.Danger,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Delete",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PartnerColors.Danger
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = PartnerColors.Border)
+
+            if (mergedLedgerLines.isEmpty()) {
+                Text(
+                    text = "No items sold on this day yet.",
+                    fontSize = 13.sp,
+                    color = PartnerColors.TextMuted,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "PRODUCT",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PartnerColors.TextMuted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "QTY",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PartnerColors.TextMuted,
+                        modifier = Modifier.width(56.dp),
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "AMOUNT",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PartnerColors.TextMuted,
+                        modifier = Modifier.width(78.dp),
+                        textAlign = TextAlign.End
+                    )
+                }
+
+                val shownLines = if (expandFullSheet) mergedLedgerLines else mergedLedgerLines.take(10)
+                shownLines.forEachIndexed { idx, line ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (idx % 2 == 0) PartnerColors.Canvas.copy(alpha = 0.65f) else Color.Transparent)
+                            .clickable { onProductTap(line.productName) }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = line.productName,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PartnerColors.TextDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "×${line.totalQty}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = PartnerColors.OceanDeep,
+                            modifier = Modifier.width(56.dp),
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = formatRs(line.totalRevenue),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PartnerColors.TextDark,
+                            modifier = Modifier.width(78.dp),
+                            textAlign = TextAlign.End
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = PartnerColors.Border)
+
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                LedgerTotalRow("UPI Received", formatRs(totalUpi), AccentUpi)
+                LedgerTotalRow("Cash Received", formatRs(totalCash), AccentCash)
+                LedgerTotalRow("Credit (Udhaar)", formatRs(totalCredit), AccentCredit)
+                HorizontalDivider(color = PartnerColors.Border.copy(alpha = 0.6f))
+                LedgerTotalRow("Grand Total", formatRs(grandRevenue), PartnerColors.OceanDeep, boldLabel = true)
+            }
+
+            if (mergedCredits.isNotEmpty()) {
+                HorizontalDivider(color = PartnerColors.Border)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AccentCreditBg)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "CREDITS (UDHAAR) — ${mergedCredits.size} CUSTOMER${if (mergedCredits.size == 1) "" else "S"}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = AccentCredit
+                    )
+                    mergedCredits.forEach { c ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (c.billCount > 1) "${c.customerName} (${c.billCount} bills)" else c.customerName,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = PartnerColors.TextDark,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = formatRs(c.totalCredit),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = AccentCredit
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionAndMetricToggleCard(
+    sectionScope: SectionScope,
+    onSectionChange: (SectionScope) -> Unit,
+    rankMetric: RankMetric,
+    onMetricChange: (RankMetric) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+        border = BorderStroke(1.dp, PartnerColors.Border)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SectionScope.entries.forEach { sec ->
+                    FilterChipPill(
+                        label = sec.label,
+                        selected = sectionScope == sec,
+                        onClick = { onSectionChange(sec) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Rank bars by:",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = PartnerColors.TextMuted
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RankMetric.entries.forEach { m ->
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (rankMetric == m) PartnerColors.YellowCta else PartnerColors.Canvas,
+                            border = BorderStroke(
+                                1.dp,
+                                if (rankMetric == m) PartnerColors.OceanDeep else PartnerColors.Border
+                            ),
+                            modifier = Modifier.clickable { onMetricChange(m) }
+                        ) {
+                            Text(
+                                text = m.label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PartnerColors.TextDark,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProductsSoldBarGraphCard(
+    title: String,
+    subtitle: String,
+    products: List<ProductStat>,
+    rankMetric: RankMetric,
+    onProductTap: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+        border = BorderStroke(1.dp, PartnerColors.Border)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.BarChart,
+                    contentDescription = "Products Sold Bar Graph",
+                    tint = PartnerColors.OceanDeep,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column {
+                    Text(
+                        text = title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = PartnerColors.TextDark
+                    )
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.sp,
+                        color = PartnerColors.TextMuted
+                    )
+                }
+            }
+
+            if (products.isEmpty()) {
+                Text(
+                    text = "No products sold in this filter yet.",
+                    fontSize = 13.sp,
+                    color = PartnerColors.TextMuted,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                val maxVal = products.maxOf {
+                    if (rankMetric == RankMetric.REVENUE) it.totalRevenue else it.totalQty.toDouble()
+                }.coerceAtLeast(1.0)
+
+                products.forEachIndexed { idx, prod ->
+                    val value = if (rankMetric == RankMetric.REVENUE) prod.totalRevenue else prod.totalQty.toDouble()
+                    val fraction = (value / maxVal).toFloat().coerceIn(0.06f, 1f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onProductTap(prod.productName) }
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = prod.productName,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PartnerColors.TextDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${prod.totalQty} sold • ${formatRs(prod.totalRevenue)}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = PartnerColors.OceanDeep
+                            )
+                        }
+                        HorizontalBarTrack(
+                            fraction = fraction,
+                            barColor = if (idx == 0) PartnerColors.OceanDeep else BarSky
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopProductsCard(
+    title: String,
+    subtitle: String,
+    products: List<ProductStat>,
+    rankMetric: RankMetric,
+    onProductTap: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+        border = BorderStroke(1.dp, PartnerColors.Border)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(PartnerColors.YellowCta),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.EmojiEvents,
+                        contentDescription = "Top Products",
+                        tint = PartnerColors.OceanDeep,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = PartnerColors.TextDark
+                    )
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.sp,
+                        color = PartnerColors.TextMuted
+                    )
+                }
+            }
+
+            if (products.isEmpty()) {
+                Text(
+                    text = "No sales recorded in this period yet.",
+                    fontSize = 13.sp,
+                    color = PartnerColors.TextMuted,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                val maxVal = products.maxOf {
+                    if (rankMetric == RankMetric.REVENUE) it.totalRevenue else it.totalQty.toDouble()
+                }.coerceAtLeast(1.0)
+
+                products.forEachIndexed { idx, prod ->
+                    val value = if (rankMetric == RankMetric.REVENUE) prod.totalRevenue else prod.totalQty.toDouble()
+                    val fraction = (value / maxVal).toFloat().coerceIn(0.06f, 1f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onProductTap(prod.productName) }
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "#${idx + 1}  ${prod.productName}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PartnerColors.TextDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${prod.totalQty} sold • ${formatRs(prod.totalRevenue)}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PartnerColors.OceanDeep
+                            )
+                        }
+                        Text(text = prod.category, fontSize = 10.sp, color = PartnerColors.TextMuted)
+                        HorizontalBarTrack(
+                            fraction = fraction,
+                            barColor = if (idx == 0) PartnerColors.OceanDeep else BarSky
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthCalendarSheetCard(
+    monthTitle: String,
+    leadingBlanks: Int,
+    days: List<DaySummary>,
+    onPrevMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onDayTap: (Long) -> Unit
+) {
+    val weekHeaders = listOf("S", "M", "T", "W", "T", "F", "S")
+    val cells: List<DaySummary?> = List(leadingBlanks) { null } + days
+    val rows = cells.chunked(7)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+        border = BorderStroke(1.dp, PartnerColors.Border)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onPrevMonth) {
+                    Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month", tint = PartnerColors.OceanDeep)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = monthTitle,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                        color = PartnerColors.OceanDeep
+                    )
+                    Text(
+                        text = "Tap any date to open that day's sheet & graph",
+                        fontSize = 10.sp,
+                        color = PartnerColors.TextMuted
+                    )
+                }
+                IconButton(onClick = onNextMonth) {
+                    Icon(Icons.Default.ChevronRight, contentDescription = "Next Month", tint = PartnerColors.OceanDeep)
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                weekHeaders.forEach { d ->
+                    Text(
+                        text = d,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PartnerColors.TextMuted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            rows.forEach { week ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (i in 0 until 7) {
+                        val day = week.getOrNull(i)
+                        if (day == null) {
+                            Spacer(modifier = Modifier.weight(1f).height(46.dp))
+                        } else {
+                            val hasSales = day.totalSales > 0.0 || day.billCount > 0
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        when {
+                                            day.isToday -> PartnerColors.OceanDeep
+                                            hasSales -> PartnerColors.OceanLight
+                                            else -> PartnerColors.Canvas.copy(alpha = 0.55f)
+                                        }
+                                    )
+                                    .border(
+                                        width = if (day.isToday || hasSales) 1.dp else 0.dp,
+                                        color = when {
+                                            day.isToday -> PartnerColors.YellowCta
+                                            hasSales -> PartnerColors.OceanDeep.copy(alpha = 0.35f)
+                                            else -> Color.Transparent
+                                        },
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { onDayTap(day.dayStartMillis) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "${day.dayOfMonth}",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (hasSales || day.isToday) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (day.isToday) Color.White else PartnerColors.TextDark
+                                    )
+                                    if (hasSales) {
+                                        Text(
+                                            text = if (day.totalSales >= 1000) "₹${(day.totalSales / 1000).toInt()}k" else "₹${day.totalSales.toInt()}",
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (day.isToday) PartnerColors.YellowCta else PartnerColors.OceanDeep,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreditLedgerCard(
+    entries: List<CreditEntry>,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    val dateTimeFmt = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
+    val pendingTotal = remember(entries) { entries.filter { !it.settled }.sumOf { it.amount } }
+    val filtered = remember(entries, searchQuery) {
+        if (searchQuery.isBlank()) entries
+        else entries.filter { it.customerName.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = PartnerColors.CardWhite),
+        border = BorderStroke(1.dp, PartnerColors.Border)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Credit (Udhaar) Ledger",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = PartnerColors.TextDark
+                    )
+                    Text(
+                        text = "Pending: ${formatRs(pendingTotal)} • ${entries.size} total credit bills",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AccentCredit
+                    )
+                }
+
+                // Password-protected Delete Button (1920)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = PartnerColors.DangerLight,
+                    border = BorderStroke(1.dp, PartnerColors.Danger.copy(alpha = 0.35f)),
+                    modifier = Modifier.clickable(onClick = onDeleteClick)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete records",
+                            tint = PartnerColors.Danger,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Delete",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PartnerColors.Danger
+                        )
+                    }
+                }
+            }
+
+            if (entries.size > 5) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("Search customer name...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (filtered.isEmpty()) {
+                Text(
+                    text = "No credit (Udhaar) bills found.",
+                    fontSize = 13.sp,
+                    color = PartnerColors.TextMuted,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    filtered.forEach { e ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (e.settled) PartnerColors.Canvas else AccentCreditBg.copy(alpha = 0.7f))
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = e.customerName,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PartnerColors.TextDark,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (e.timestampMillis > 0L) dateTimeFmt.format(Date(e.timestampMillis)) else "Date unavailable",
+                                    fontSize = 11.sp,
+                                    color = PartnerColors.TextMuted
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = formatRs(e.amount),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (e.settled) PartnerColors.OceanDeep else AccentCredit
+                                )
+                                Text(
+                                    text = if (e.settled) "PAID" else "UNPAID",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (e.settled) PartnerColors.OceanDeep else AccentCredit
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DeleteRecordsPinDialog(
-    filteredOrders: List<PartnerOrder>,
-    filteredPosSales: List<PosSaleRecord>,
+    initialDayMillis: Long,
+    allOrders: List<PartnerOrder>,
+    allPosSales: List<PosSaleRecord>,
     onDismiss: () -> Unit,
-    onDeleteTodayBulk: (Boolean, Boolean) -> Unit,
+    onDeleteDayBulk: (Long, Boolean, Boolean) -> Unit,
     onDeleteSingleOrder: (PartnerOrder) -> Unit,
     onDeleteSinglePosSale: (PosSaleRecord) -> Unit
 ) {
@@ -1272,11 +2294,14 @@ private fun DeleteRecordsPinDialog(
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf("") }
 
-    var deleteMode by remember { mutableIntStateOf(0) } // 0 = Today's Data, 1 = One Bill
+    var deleteMode by remember { mutableIntStateOf(0) } // 0 = Whole Day, 1 = Single Bill
+    var targetDayMillis by remember { mutableLongStateOf(startOfDayMillis(initialDayMillis)) }
+    var singleBillAllDates by remember { mutableStateOf(false) }
+
     var deleteOnline by remember { mutableStateOf(true) }
     var deleteCounter by remember { mutableStateOf(true) }
 
-    val timeFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
+    val timeFmt = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1329,7 +2354,7 @@ private fun DeleteRecordsPinDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FilterChipPill(
-                            label = "Today's Data",
+                            label = "Whole Day",
                             selected = deleteMode == 0,
                             onClick = { deleteMode = 0 },
                             modifier = Modifier.weight(1f)
@@ -1342,13 +2367,50 @@ private fun DeleteRecordsPinDialog(
                         )
                     }
 
+                    // Shared Day Picker (for Whole Day, or Single Bill -> This Day)
+                    if (deleteMode == 0 || !singleBillAllDates) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = PartnerColors.OceanLight,
+                            border = BorderStroke(1.dp, PartnerColors.OceanDeep.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { targetDayMillis = shiftDays(targetDayMillis, -1) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Day", tint = PartnerColors.OceanDeep)
+                                }
+                                Text(
+                                    text = formatDayLabel(targetDayMillis),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = PartnerColors.OceanDeep
+                                )
+                                IconButton(
+                                    onClick = { targetDayMillis = shiftDays(targetDayMillis, 1) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.ChevronRight, contentDescription = "Next Day", tint = PartnerColors.OceanDeep)
+                                }
+                            }
+                        }
+                    }
+
                     if (deleteMode == 0) {
-                        val (start, end) = remember { todayRangeMillis() }
-                        val todayOnlineCount = filteredOrders.count { it.createdAt in start..end }
-                        val todayCounterCount = filteredPosSales.count { it.timestampMillis in start..end }
+                        val (start, end) = dayRangeMillis(targetDayMillis)
+                        val dayOnlineCount = allOrders.count { it.createdAt in start..end }
+                        val dayCounterCount = allPosSales.count { it.timestampMillis in start..end }
 
                         Text(
-                            text = "This permanently removes Today's selected records from Firebase.",
+                            text = "Permanently deletes selected records from ${formatShortDayTitle(targetDayMillis)} in Firebase.",
                             fontSize = 12.sp,
                             color = PartnerColors.TextMuted
                         )
@@ -1363,7 +2425,7 @@ private fun DeleteRecordsPinDialog(
                                 onCheckedChange = { deleteOnline = it },
                                 colors = CheckboxDefaults.colors(checkedColor = PartnerColors.Danger)
                             )
-                            Text("Online Mart Orders ($todayOnlineCount today)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Online Mart Orders ($dayOnlineCount on this day)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1376,13 +2438,43 @@ private fun DeleteRecordsPinDialog(
                                 onCheckedChange = { deleteCounter = it },
                                 colors = CheckboxDefaults.colors(checkedColor = PartnerColors.Danger)
                             )
-                            Text("Counter Sales ($todayCounterCount today)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Counter Sales ($dayCounterCount on this day)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     } else {
-                        if (filteredOrders.isEmpty() && filteredPosSales.isEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChipPill(
+                                label = "This Day",
+                                selected = !singleBillAllDates,
+                                onClick = { singleBillAllDates = false },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChipPill(
+                                label = "All Dates",
+                                selected = singleBillAllDates,
+                                onClick = { singleBillAllDates = true },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        val (start, end) = dayRangeMillis(targetDayMillis)
+                        val shownOrders = if (singleBillAllDates) {
+                            allOrders.sortedByDescending { it.createdAt }
+                        } else {
+                            allOrders.filter { it.createdAt in start..end }.sortedByDescending { it.createdAt }
+                        }
+                        val shownPos = if (singleBillAllDates) {
+                            allPosSales.sortedByDescending { it.timestampMillis }
+                        } else {
+                            allPosSales.filter { it.timestampMillis in start..end }.sortedByDescending { it.timestampMillis }
+                        }
+
+                        if (shownOrders.isEmpty() && shownPos.isEmpty()) {
                             Text(
-                                text = "No bills found in this filter.",
-                                fontSize = 13.sp,
+                                text = if (singleBillAllDates) "No bills found." else "No bills on ${formatShortDayTitle(targetDayMillis)}. Use ‹ › or tap All Dates.",
+                                fontSize = 12.sp,
                                 color = PartnerColors.TextMuted
                             )
                         } else {
@@ -1392,7 +2484,7 @@ private fun DeleteRecordsPinDialog(
                                     .heightIn(max = 260.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                items(filteredOrders, key = { "o_${it.id}" }) { o ->
+                                items(shownOrders, key = { "o_${it.id}" }) { o ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1421,7 +2513,7 @@ private fun DeleteRecordsPinDialog(
                                         }
                                     }
                                 }
-                                items(filteredPosSales, key = { "p_${it.id}" }) { s ->
+                                items(shownPos, key = { "p_${it.id}" }) { s ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1473,11 +2565,11 @@ private fun DeleteRecordsPinDialog(
                 }
             } else if (deleteMode == 0) {
                 Button(
-                    onClick = { onDeleteTodayBulk(deleteOnline, deleteCounter) },
+                    onClick = { onDeleteDayBulk(targetDayMillis, deleteOnline, deleteCounter) },
                     enabled = deleteOnline || deleteCounter,
                     colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.Danger)
                 ) {
-                    Text("Delete Today", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Delete Day", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         },
