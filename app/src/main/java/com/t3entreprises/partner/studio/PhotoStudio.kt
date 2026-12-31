@@ -28,6 +28,9 @@ data class StudioResult(
 )
 
 object PhotoStudio {
+    // Soft cool ice-gray studio backdrop (#EAF1F6) matching Blinkit-style catalog cards
+    val STUDIO_BG_COLOR: Int = Color.rgb(234, 241, 246)
+
     private val segmenter by lazy {
         val options = SubjectSegmenterOptions.Builder()
             .enableForegroundBitmap()
@@ -99,7 +102,7 @@ object PhotoStudio {
 
         val out = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        canvas.drawColor(Color.WHITE)
+        canvas.drawColor(STUDIO_BG_COLOR)
 
         val pad = (targetSize * 0.08f)
         val avail = targetSize - pad * 2f
