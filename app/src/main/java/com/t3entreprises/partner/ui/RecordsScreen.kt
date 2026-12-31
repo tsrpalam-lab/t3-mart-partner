@@ -1,5 +1,7 @@
 package com.t3entreprises.partner.ui
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,24 +26,34 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,20 +64,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.t3entreprises.partner.data.PartnerOrder
 import com.t3entreprises.partner.data.PartnerStore
+import com.t3entreprises.partner.data.PosSaleRecord
 import com.t3entreprises.partner.data.ProductGroup
 import com.t3entreprises.partner.data.SaleLineItem
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+
+private const val RECORDS_DELETE_PIN = "1920"
 
 private enum class TimeScope(val label: String) {
     TODAY("Today"),
@@ -152,6 +172,22 @@ private fun formatMonthYear(year: Int, monthZeroBased: Int): String {
     return SimpleDateFormat("MMMM yyyy", Locale.US).format(cal.time)
 }
 
+private fun todayRangeMillis(): Pair<Long, Long> {
+    val start = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val end = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 23)
+        set(Calendar.MINUTE, 59)
+        set(Calendar.SECOND, 59)
+        set(Calendar.MILLISECOND, 999)
+    }.timeInMillis
+    return start to end
+}
+
 private fun isInTimeScope(
     timestampMillis: Long,
     scope: TimeScope,
@@ -193,6 +229,7 @@ private fun isInTimeScope(
 
 @Composable
 fun AdminRecordsTab(store: PartnerStore) {
+    val context = LocalContext.current
     val nowCal = remember { Calendar.getInstance() }
     var timeScope by remember { mutableStateOf(TimeScope.TODAY) }
     var pickedYear by remember { mutableIntStateOf(nowCal.get(Calendar.YEAR)) }
@@ -205,6 +242,16 @@ fun AdminRecordsTab(store: PartnerStore) {
 
     var drillCategory by remember { mutableStateOf<CategoryStat?>(null) }
     var drillProductName by remember { mutableStateOf<String?>(null) }
+    var showDeleteRecordsDialog by remember { mutableStateOf(false) }
+
+    // Back-swipe gesture closes open dialogs cleanly step-by-step
+    BackHandler(enabled = showDeleteRecordsDialog || drillProductName != null || drillCategory != null) {
+        when {
+            showDeleteRecordsDialog -> showDeleteRecordsDialog = false
+            drillProductName != null -> drillProductName = null
+            drillCategory != null -> drillCategory = null
+        }
+    }
 
     val productById = remember(store.products) {
         store.products.associateBy { it.id }
@@ -299,7 +346,6 @@ fun AdminRecordsTab(store: PartnerStore) {
     val grandRevenue = filteredOrders.sumOf { it.grandTotal.toDouble() } +
         filteredPosSales.sumOf { it.totalAmount }
 
-    // Merged pending credit per customer (e.g. if same customer took credit twice)
     val mergedCredits = remember(filteredPosSales) {
         filteredPosSales
             .filter { !it.creditSettled && it.creditAmount > 0.0 }
@@ -315,7 +361,6 @@ fun AdminRecordsTab(store: PartnerStore) {
             .sortedByDescending { it.totalCredit }
     }
 
-    // Auto-merged Sales Register lines (Pepsi 5 + Pepsi 2 -> Pepsi x 7)
     val mergedLedgerLines = remember(allEnrichedItems, timeScope, pickedYear, pickedMonth, sourceScope) {
         allEnrichedItems
             .filter { item ->
@@ -337,7 +382,6 @@ fun AdminRecordsTab(store: PartnerStore) {
             .sortedByDescending { it.totalQty }
     }
 
-    // Scoped items for Top 5 & Category Bar Charts (also filtered by Wholesale/Regular/All)
     val scopedItems = remember(
         allEnrichedItems,
         timeScope,
@@ -609,7 +653,7 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
         }
 
-        // 4. AUTO-MERGED SALES SUMMARY SHEET (Product x Total Qty + Payment Totals + Credit Names)
+        // 4. AUTO-MERGED SALES SUMMARY SHEET (+ PIN-LOCKED DELETE BUTTON)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -628,7 +672,8 @@ fun AdminRecordsTab(store: PartnerStore) {
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ReceiptLong,
@@ -644,33 +689,66 @@ fun AdminRecordsTab(store: PartnerStore) {
                                     color = PartnerColors.TextDark
                                 )
                                 Text(
-                                    text = "Same products auto-added together (${mergedLedgerLines.size} items)",
+                                    text = "Same products auto-added (${mergedLedgerLines.size} items)",
                                     fontSize = 11.sp,
                                     color = PartnerColors.TextMuted
                                 )
                             }
                         }
-                        if (mergedLedgerLines.size > 10) {
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (mergedLedgerLines.size > 10) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = PartnerColors.OceanLight,
+                                    modifier = Modifier.clickable { expandFullSheet = !expandFullSheet }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (expandFullSheet) "Less" else "All ${mergedLedgerLines.size}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PartnerColors.OceanDeep
+                                        )
+                                        Icon(
+                                            imageVector = if (expandFullSheet) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = null,
+                                            tint = PartnerColors.OceanDeep,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Password-protected Delete Button
                             Surface(
-                                shape = RoundedCornerShape(50),
-                                color = PartnerColors.OceanLight,
-                                modifier = Modifier.clickable { expandFullSheet = !expandFullSheet }
+                                shape = RoundedCornerShape(10.dp),
+                                color = PartnerColors.DangerLight,
+                                border = BorderStroke(1.dp, PartnerColors.Danger.copy(alpha = 0.35f)),
+                                modifier = Modifier.clickable { showDeleteRecordsDialog = true }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "Delete test records",
+                                        tint = PartnerColors.Danger,
+                                        modifier = Modifier.size(15.dp)
+                                    )
                                     Text(
-                                        text = if (expandFullSheet) "Less" else "All ${mergedLedgerLines.size}",
+                                        text = "Delete",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = PartnerColors.OceanDeep
-                                    )
-                                    Icon(
-                                        imageVector = if (expandFullSheet) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                        contentDescription = null,
-                                        tint = PartnerColors.OceanDeep,
-                                        modifier = Modifier.size(16.dp)
+                                        color = PartnerColors.Danger
                                     )
                                 }
                             }
@@ -687,7 +765,6 @@ fun AdminRecordsTab(store: PartnerStore) {
                             modifier = Modifier.padding(vertical = 6.dp)
                         )
                     } else {
-                        // Header row
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -759,7 +836,6 @@ fun AdminRecordsTab(store: PartnerStore) {
 
                     HorizontalDivider(color = PartnerColors.Border)
 
-                    // Payment totals directly below products
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         LedgerTotalRow("UPI Received", formatRs(totalUpi), AccentUpi)
                         LedgerTotalRow("Cash Received", formatRs(totalCash), AccentCash)
@@ -768,7 +844,6 @@ fun AdminRecordsTab(store: PartnerStore) {
                         LedgerTotalRow("Grand Total", formatRs(grandRevenue), PartnerColors.OceanDeep, boldLabel = true)
                     }
 
-                    // Credits with bold customer names right below payment totals
                     if (mergedCredits.isNotEmpty()) {
                         HorizontalDivider(color = PartnerColors.Border)
                         Column(
@@ -814,7 +889,7 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
         }
 
-        // 5. Wholesale vs Regular Switch + Metric Toggle (Revenue vs Units)
+        // 5. Wholesale vs Regular Switch + Metric Toggle
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -877,7 +952,7 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
         }
 
-        // 6. TOP 5 MOST-SOLD PRODUCTS (Across ALL categories!)
+        // 6. TOP 5 MOST-SOLD PRODUCTS
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -967,11 +1042,7 @@ fun AdminRecordsTab(store: PartnerStore) {
                                         color = PartnerColors.OceanDeep
                                     )
                                 }
-                                Text(
-                                    text = prod.category,
-                                    fontSize = 10.sp,
-                                    color = PartnerColors.TextMuted
-                                )
+                                Text(text = prod.category, fontSize = 10.sp, color = PartnerColors.TextMuted)
                                 HorizontalBarTrack(
                                     fraction = fraction,
                                     barColor = if (idx == 0) PartnerColors.OceanDeep else BarSky
@@ -983,7 +1054,7 @@ fun AdminRecordsTab(store: PartnerStore) {
             }
         }
 
-        // 7. CATEGORY BAR DIAGRAM (Tap any category -> Product Ranking!)
+        // 7. CATEGORY BAR DIAGRAM
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -1107,10 +1178,7 @@ fun AdminRecordsTab(store: PartnerStore) {
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = { chartYear -= 1 },
-                                modifier = Modifier.size(30.dp)
-                            ) {
+                            IconButton(onClick = { chartYear -= 1 }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Default.ChevronLeft, contentDescription = "Prev Year", tint = PartnerColors.OceanDeep)
                             }
                             Text(
@@ -1119,10 +1187,7 @@ fun AdminRecordsTab(store: PartnerStore) {
                                 fontWeight = FontWeight.ExtraBold,
                                 color = PartnerColors.OceanDeep
                             )
-                            IconButton(
-                                onClick = { chartYear += 1 },
-                                modifier = Modifier.size(30.dp)
-                            ) {
+                            IconButton(onClick = { chartYear += 1 }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Default.ChevronRight, contentDescription = "Next Year", tint = PartnerColors.OceanDeep)
                             }
                         }
@@ -1149,14 +1214,38 @@ fun AdminRecordsTab(store: PartnerStore) {
         item { Spacer(Modifier.height(16.dp)) }
     }
 
+    if (showDeleteRecordsDialog) {
+        DeleteRecordsPinDialog(
+            filteredOrders = filteredOrders,
+            filteredPosSales = filteredPosSales,
+            onDismiss = { showDeleteRecordsDialog = false },
+            onDeleteTodayBulk = { delOnline, delCounter ->
+                val (start, end) = todayRangeMillis()
+                val (onCnt, ctCnt) = store.deleteDailyRecords(start, end, delOnline, delCounter)
+                Toast.makeText(
+                    context,
+                    "Deleted $onCnt online & $ctCnt counter test records from Today.",
+                    Toast.LENGTH_LONG
+                ).show()
+                showDeleteRecordsDialog = false
+            },
+            onDeleteSingleOrder = { order ->
+                store.deleteOrder(order.id)
+                Toast.makeText(context, "Deleted order for ${order.customerName}", Toast.LENGTH_SHORT).show()
+            },
+            onDeleteSinglePosSale = { sale ->
+                store.deletePosSale(sale.id)
+                Toast.makeText(context, "Deleted counter bill (${formatRs(sale.totalAmount)})", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
     drillCategory?.let { cat ->
         CategoryProductsDialog(
             categoryStat = cat,
             rankMetric = rankMetric,
             onDismiss = { drillCategory = null },
-            onSelectProduct = { prodName ->
-                drillProductName = prodName
-            }
+            onSelectProduct = { prodName -> drillProductName = prodName }
         )
     }
 
@@ -1168,6 +1257,236 @@ fun AdminRecordsTab(store: PartnerStore) {
             onDismiss = { drillProductName = null }
         )
     }
+}
+
+@Composable
+private fun DeleteRecordsPinDialog(
+    filteredOrders: List<PartnerOrder>,
+    filteredPosSales: List<PosSaleRecord>,
+    onDismiss: () -> Unit,
+    onDeleteTodayBulk: (Boolean, Boolean) -> Unit,
+    onDeleteSingleOrder: (PartnerOrder) -> Unit,
+    onDeleteSinglePosSale: (PosSaleRecord) -> Unit
+) {
+    var unlocked by remember { mutableStateOf(false) }
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf("") }
+
+    var deleteMode by remember { mutableIntStateOf(0) } // 0 = Today's Data, 1 = One Bill
+    var deleteOnline by remember { mutableStateOf(true) }
+    var deleteCounter by remember { mutableStateOf(true) }
+
+    val timeFmt = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (unlocked) Icons.Default.Delete else Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = PartnerColors.Danger
+                )
+                Text(
+                    text = if (unlocked) "Delete Test Records" else "Enter Delete Password",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp
+                )
+            }
+        },
+        text = {
+            if (!unlocked) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter your 4-digit delete password to unlock record deletion.",
+                        fontSize = 13.sp,
+                        color = PartnerColors.TextMuted
+                    )
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { raw ->
+                            pinInput = raw.filter { it.isDigit() }.take(4)
+                            pinError = ""
+                        },
+                        label = { Text("Password (4 digits)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        isError = pinError.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (pinError.isNotBlank()) {
+                        Text(text = pinError, fontSize = 12.sp, color = PartnerColors.Danger, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChipPill(
+                            label = "Today's Data",
+                            selected = deleteMode == 0,
+                            onClick = { deleteMode = 0 },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChipPill(
+                            label = "Single Bill",
+                            selected = deleteMode == 1,
+                            onClick = { deleteMode = 1 },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (deleteMode == 0) {
+                        val (start, end) = remember { todayRangeMillis() }
+                        val todayOnlineCount = filteredOrders.count { it.createdAt in start..end }
+                        val todayCounterCount = filteredPosSales.count { it.timestampMillis in start..end }
+
+                        Text(
+                            text = "This permanently removes Today's selected records from Firebase.",
+                            fontSize = 12.sp,
+                            color = PartnerColors.TextMuted
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { deleteOnline = !deleteOnline }
+                        ) {
+                            Checkbox(
+                                checked = deleteOnline,
+                                onCheckedChange = { deleteOnline = it },
+                                colors = CheckboxDefaults.colors(checkedColor = PartnerColors.Danger)
+                            )
+                            Text("Online Mart Orders ($todayOnlineCount today)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { deleteCounter = !deleteCounter }
+                        ) {
+                            Checkbox(
+                                checked = deleteCounter,
+                                onCheckedChange = { deleteCounter = it },
+                                colors = CheckboxDefaults.colors(checkedColor = PartnerColors.Danger)
+                            )
+                            Text("Counter Sales ($todayCounterCount today)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        if (filteredOrders.isEmpty() && filteredPosSales.isEmpty()) {
+                            Text(
+                                text = "No bills found in this filter.",
+                                fontSize = 13.sp,
+                                color = PartnerColors.TextMuted
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(filteredOrders, key = { "o_${it.id}" }) { o ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(PartnerColors.Canvas)
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Online • ${o.customerName}",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "₹${o.grandTotal} • ${if (o.createdAt > 0) timeFmt.format(Date(o.createdAt)) else ""}",
+                                                fontSize = 11.sp,
+                                                color = PartnerColors.TextMuted
+                                            )
+                                        }
+                                        IconButton(onClick = { onDeleteSingleOrder(o) }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete order", tint = PartnerColors.Danger, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                                items(filteredPosSales, key = { "p_${it.id}" }) { s ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(PartnerColors.Canvas)
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Counter • ${s.customerName.ifBlank { s.paymentMethod }}",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${formatRs(s.totalAmount)} • ${if (s.timestampMillis > 0) timeFmt.format(Date(s.timestampMillis)) else ""}",
+                                                fontSize = 11.sp,
+                                                color = PartnerColors.TextMuted
+                                            )
+                                        }
+                                        IconButton(onClick = { onDeleteSinglePosSale(s) }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete sale", tint = PartnerColors.Danger, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!unlocked) {
+                Button(
+                    onClick = {
+                        if (pinInput == RECORDS_DELETE_PIN) {
+                            unlocked = true
+                            pinError = ""
+                        } else {
+                            pinError = "Wrong password. Try again."
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.OceanDeep)
+                ) {
+                    Text("Unlock", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            } else if (deleteMode == 0) {
+                Button(
+                    onClick = { onDeleteTodayBulk(deleteOnline, deleteCounter) },
+                    enabled = deleteOnline || deleteCounter,
+                    colors = ButtonDefaults.buttonColors(containerColor = PartnerColors.Danger)
+                ) {
+                    Text("Delete Today", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (unlocked && deleteMode == 1) "Done" else "Cancel")
+            }
+        }
+    )
 }
 
 @Composable
